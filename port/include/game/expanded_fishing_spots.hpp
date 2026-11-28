@@ -1,8 +1,11 @@
 #pragma once
 
 /* Dark Cloud Expanded's new fishing spots (github.com/Tororoi/DarkCloud-Expanded, Fishing/ and
- * IsoPatch/), made natively: the Queens canal (from the north bank), the Brownboo lake and the
- * Yellow Drops west bank.
+ * IsoPatch/), made natively: the Queens canal (from the north bank, and from the canal floor at
+ * low tide), the Brownboo lake and the Yellow Drops west bank. Also the Queens canal ladder
+ * (CanalLadderCarve, CanalTide's tide gate, CanalWaterEffects' ripples): the Moon Factory's ladder
+ * on the canal's south wall, climbable at low tide, "The tide is too high to climb down." at any
+ * other, and ripple rings under you while you stand in the drained canal and round its rails.
  *
  * Expanded bakes each spot into the disc: a fishing sign in the town's scene, a trigger on the
  * sign, new event.stb labels (the entry menu 400, the quit menu 133 and the bait change 134) and

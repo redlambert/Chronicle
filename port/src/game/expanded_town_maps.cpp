@@ -3783,6 +3783,198 @@ constexpr PatchStep kQueensSteps[] = {
     {"canal west-end cap",          QueensCanalCap       },
 };
 
+// ── The Queens canal ladder (CanalLadderCarve) ───────────────────────────────────────────────
+// The Moon Factory's metal ladder (e05a01's hasigo1), turned square to the canal, its bottom cut
+// off at the mid-rung gap, and placed on the canal's south wall with its feet on the walkway.
+
+constexpr double kLadderCutY = 22.0;
+constexpr double kLadderSnapY = 20.0;
+constexpr double kLadderShiftY = 20.0;
+constexpr double kLadderWorldX = 706.0;
+constexpr double kLadderFeetZ = 52.0;
+
+Vec4 Lerp4(const Vec4 &a, const Vec4 &b, double t) {
+    return {a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t};
+}
+
+// Every stream entry no record's `slot` uses is dropped, the records renumbered.
+void CompactStream(MdtMesh &m, std::size_t slot, std::vector<Vec4> &stream) {
+    std::set<int> used;
+    for (const auto &sm : m.subs) {
+        for (const auto &r : sm.recs) {
+            used.insert(r[slot]);
+        }
+    }
+    std::map<int, int> remap;
+    std::vector<Vec4>  kept;
+    for (int o : used) {
+        if (o < 0 || static_cast<std::size_t>(o) >= stream.size()) {
+            throw Mismatch(std::format("ladder record points past its stream ({})", o));
+        }
+        remap[o] = static_cast<int>(kept.size());
+        kept.push_back(stream[static_cast<std::size_t>(o)]);
+    }
+    stream = std::move(kept);
+    for (auto &sm : m.subs) {
+        for (auto &r : sm.recs) {
+            r[slot] = remap[r[slot]];
+        }
+    }
+}
+
+void CarveLadderMesh(MdtMesh &m) {
+    // 1) Square to X: the rail plane's slope (vertices below 85 and past z -40), undone about Y.
+    //    For this mesh the uv block holds the normals and norm the texture coordinates: the
+    //    positions and normals turn, the texture coordinates must stay as they are.
+    double mx = 0.0;
+    double mz = 0.0;
+    int    cnt = 0;
+    for (const Vec4 &v : m.pos) {
+        if (v[1] < 85.0 && v[2] < -40.0) {
+            mx += v[0];
+            mz += v[2];
+            cnt++;
+        }
+    }
+    if (cnt == 0) {
+        throw Mismatch("no rail vertices (y < 85, z < -40) in hasigo1");
+    }
+    mx /= cnt;
+    mz /= cnt;
+    double num = 0.0;
+    double den = 0.0;
+    for (const Vec4 &v : m.pos) {
+        if (v[1] < 85.0 && v[2] < -40.0) {
+            num += (v[0] - mx) * (v[2] - mz);
+            den += (v[0] - mx) * (v[0] - mx);
+        }
+    }
+    const double th = std::atan2(num, den);
+    const float  c = static_cast<float>(std::cos(th));
+    const float  sn = static_cast<float>(std::sin(th));
+    auto         rot_y = [&](std::vector<Vec4> &vs) {
+        for (Vec4 &v : vs) {
+            const float x = static_cast<float>(v[0]);
+            const float z = static_cast<float>(v[2]);
+            v[0] = x * c + z * sn;
+            v[2] = -x * sn + z * c;
+        }
+    };
+    rot_y(m.pos);
+    rot_y(m.uv);
+
+    // 2) Everything below the cut goes, a new vertex on each edge that crosses it.
+    const std::size_t                            first_new = m.pos.size();
+    const std::size_t                            stride = static_cast<std::size_t>(m.Stride());
+    std::map<std::string, std::vector<int>>      cache;
+    auto key_of = [](const std::vector<int> &r) {
+        std::string k;
+        for (int v : r) {
+            k += std::to_string(v) + ",";
+        }
+        return k;
+    };
+    auto cut_vert = [&](const std::vector<int> &ra, const std::vector<int> &rb) {
+        const bool              a_first = key_of(ra) <= key_of(rb);
+        const std::vector<int> &a = a_first ? ra : rb;
+        const std::vector<int> &b = a_first ? rb : ra;
+        const std::string       key = key_of(a) + "|" + key_of(b);
+        if (auto it = cache.find(key); it != cache.end()) {
+            return it->second;
+        }
+        const Vec4   pa = m.pos[static_cast<std::size_t>(a[0])];
+        const Vec4   pb = m.pos[static_cast<std::size_t>(b[0])];
+        const double t = (kLadderCutY - pa[1]) / (pb[1] - pa[1]);
+        std::vector<int> rec(stride, 0);
+        m.pos.push_back(Lerp4(pa, pb, t));
+        rec[0] = static_cast<int>(m.pos.size() - 1);
+        m.uv.push_back(Lerp4(m.uv[static_cast<std::size_t>(a[1])], m.uv[static_cast<std::size_t>(b[1])], t));
+        rec[1] = static_cast<int>(m.uv.size() - 1);
+        if (!m.norm.empty()) {
+            m.norm.push_back(Lerp4(m.norm[static_cast<std::size_t>(a[2])], m.norm[static_cast<std::size_t>(b[2])], t));
+            rec[2] = static_cast<int>(m.norm.size() - 1);
+        }
+        if (m.has_col) {
+            m.col.push_back(Lerp4(m.col[static_cast<std::size_t>(a[3])], m.col[static_cast<std::size_t>(b[3])], t));
+            rec[3] = static_cast<int>(m.col.size() - 1);
+        }
+        cache[key] = rec;
+        return rec;
+    };
+    std::vector<MdtMesh::Submesh> subs;
+    for (const MdtMesh::Submesh &sm : m.subs) {
+        MdtMesh::Submesh one;
+        one.prim = 3;
+        one.mat = sm.mat;
+        MdtMesh only;
+        only.subs = {sm};
+        for (const MeshTri &tri : MeshTriangles(only, false)) {
+            std::vector<std::vector<int>> poly;
+            for (int i = 0; i < 3; i++) {
+                const std::vector<int> &a = tri.recs[static_cast<std::size_t>(i)];
+                const std::vector<int> &b = tri.recs[static_cast<std::size_t>((i + 1) % 3)];
+                const bool              in_a = m.pos[static_cast<std::size_t>(a[0])][1] >= kLadderCutY;
+                const bool              in_b = m.pos[static_cast<std::size_t>(b[0])][1] >= kLadderCutY;
+                if (in_a) {
+                    poly.push_back(a);
+                }
+                if (in_a != in_b) {
+                    poly.push_back(cut_vert(a, b));
+                }
+            }
+            for (std::size_t k = 1; k + 1 < poly.size(); k++) {
+                one.recs.push_back(poly[0]);
+                one.recs.push_back(poly[k]);
+                one.recs.push_back(poly[k + 1]);
+            }
+        }
+        if (!one.recs.empty()) {
+            subs.push_back(std::move(one));
+        }
+    }
+    if (subs.empty()) {
+        throw Mismatch("nothing of hasigo1 above the cut");
+    }
+    m.subs = std::move(subs);
+
+    // 3) The cut ring onto the floor, then all of it down so the mount lands on the walkway.
+    for (std::size_t i = 0; i < m.pos.size(); i++) {
+        m.pos[i][1] = (i >= first_new ? kLadderSnapY : m.pos[i][1]) - kLadderShiftY;
+    }
+
+    // 4) The clipped-away vertices dropped from every stream.
+    CompactStream(m, 0, m.pos);
+    CompactStream(m, 1, m.uv);
+    if (!m.norm.empty()) {
+        CompactStream(m, 2, m.norm);
+    }
+    if (m.has_col) {
+        CompactStream(m, 3, m.col);
+    }
+}
+
+void PlaceLadder(MdtMesh &m) {
+    double minx = std::numeric_limits<double>::max();
+    double maxx = std::numeric_limits<double>::lowest();
+    double feet = std::numeric_limits<double>::lowest();
+    for (const Vec4 &v : m.pos) {
+        minx = std::min(minx, v[0]);
+        maxx = std::max(maxx, v[0]);
+        if (v[1] > 69.0) {
+            feet = std::max(feet, v[2]);
+        }
+    }
+    if (feet == std::numeric_limits<double>::lowest()) {
+        throw Mismatch("no ladder vertices on the walkway (y > 69) after the cut");
+    }
+    const double dx = kLadderWorldX - (minx + maxx) / 2.0;
+    const double dz = kLadderFeetZ - feet;
+    for (Vec4 &v : m.pos) {
+        v[0] += dx;
+        v[2] += dz;
+    }
+}
+
 // ── The fishing collision (TownScenePartBakes.QueensFishingTris, YellowDropsWestBank.WestbankFishWalls) ──
 // Expanded writes these as DCFC files beside the app and appends them to the fishing session's
 // polygons, so the fish stay in the water where the town's own collision is open. Here they are
@@ -3917,6 +4109,75 @@ std::map<std::string, Cached, std::less<>> g_cached;
 bool g_where = false;
 
 } // namespace
+
+Bytes TownCanalLadderModel(const Bytes &scene, std::string &why) {
+    try {
+        // The e05a01 part (the node name is in a name table before the geometry too): its entry,
+        // its MDS, the hasigo1 node.
+        const std::uint32_t parts = U32(scene, 4);
+        std::size_t         part = 0;
+        for (std::uint32_t i = 0; i < parts && 0x10 + (i + 1) * 0x30 <= scene.size(); i++) {
+            const std::size_t e = 0x10 + static_cast<std::size_t>(i) * 0x30;
+            const char       *name = reinterpret_cast<const char *>(&scene[e]);
+            if (std::string_view(name, strnlen(name, 0x10)) == "e05a01") {
+                part = U32(scene, e + 0x10);
+                break;
+            }
+        }
+        if (part == 0) {
+            throw Mismatch("e05a01 not in the Moon Factory scene");
+        }
+        std::size_t mds = std::string::npos;
+        for (std::size_t i = part; i + 4 <= scene.size(); i++) {
+            if (std::memcmp(&scene[i], "MDS\0", 4) == 0) {
+                mds = i;
+                break;
+            }
+        }
+        if (mds == std::string::npos) {
+            throw Mismatch("e05a01 has no MDS");
+        }
+        const std::size_t   table = mds + U32(scene, mds + 0xC);
+        const std::uint32_t count = U32(scene, mds + 8);
+        std::size_t         node = std::string::npos;
+        for (std::uint32_t i = 0; i < count && table + (i + 1) * 0x70 <= scene.size(); i++) {
+            const std::size_t at = table + static_cast<std::size_t>(i) * 0x70;
+            const char       *name = reinterpret_cast<const char *>(&scene[at + 8]);
+            if (std::string_view(name, strnlen(name, 0x20)) == "hasigo1") {
+                node = at;
+                break;
+            }
+        }
+        if (node == std::string::npos) {
+            throw Mismatch("hasigo1 not in e05a01");
+        }
+        const std::size_t mesh = U32(scene, node + 0x28);
+        const std::size_t mdt = (mds + mesh < scene.size() && scene[mds + mesh] == 'M') ? mds + mesh : mesh;
+        MdtMesh           m = ParseMdt(scene, mdt);
+        CarveLadderMesh(m);
+        PlaceLadder(m);
+        const Bytes body = BuildMdt(m);
+        // One node, identity, at the origin: the vertices are already where they go.
+        Bytes out(0x10 + 0x70 + body.size(), 0);
+        std::memcpy(out.data(), "MDS\0", 4);
+        PutU32(out, 4, 1);
+        PutU32(out, 8, 1);
+        PutU32(out, 0xC, 0x10);
+        PutU32(out, 0x10 + 4, 0x70);
+        std::memcpy(&out[0x10 + 8], "hasigo", 6);
+        PutU32(out, 0x10 + 0x28, 0x80);
+        PutU32(out, 0x10 + 0x2C, 0xFFFFFFFFu);
+        for (std::size_t i = 0; i < 4; i++) {
+            PutF32(out, 0x10 + 0x30 + i * 0x14, 1.0f);
+        }
+        std::memcpy(&out[0x80], body.data(), body.size());
+        Note(std::format("e05: canal ladder carved ({} vertices, {} bytes)", m.pos.size(), out.size()));
+        return out;
+    } catch (const std::exception &error) {
+        why = error.what();
+        return {};
+    }
+}
 
 const std::vector<std::array<float, 9>> &TownFishingWalls(const char *map_name) {
     static const FishWalls kNone;

@@ -31,6 +31,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <string>
 #include <vector>
 
 namespace dc::game {
@@ -56,6 +58,13 @@ void TownSceneLoaded(const char *map_name, u_int *scene, int *size, std::size_t 
  * vanilla scene when it last loaded; empty for every other town.
  */
 const std::vector<std::array<float, 9>> &TownFishingWalls(const char *map_name);
+/**
+ * Dark Cloud Expanded's canal ladder (CanalLadderCarve) carved from the Moon Factory's scene
+ * (gedit/e05/scene.scn): its hasigo1 ladder turned square, cut and placed on the Queens canal's
+ * south wall, as a one-node MDS whose vertices are already in place. Empty, with why, when the
+ * scene isn't as expected.
+ */
+std::vector<std::uint8_t> TownCanalLadderModel(const std::vector<std::uint8_t> &scene, std::string &why);
 /**
  * Test hook (--where): pressing R3 while walking a town writes your position and the floor under
  * you to logs/where.txt.

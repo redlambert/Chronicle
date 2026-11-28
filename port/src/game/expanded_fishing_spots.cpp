@@ -27,6 +27,7 @@
 #include "editloop.hpp"
 #include "editloop3.hpp"
 #include "editmapscript.hpp"
+#include "effectmacro.hpp"
 #include "expanded_camera.hpp"
 #include "expanded_canal.hpp"
 #include "expanded_town_maps.hpp"
@@ -41,6 +42,7 @@
 #include "npcharacter.hpp"
 #include "platform/paths.hpp"
 #include "runscript.hpp"
+#include "text/gametext.hpp"
 #include "texture.hpp"
 
 namespace dc::game::expanded {
@@ -59,6 +61,7 @@ constexpr int kMapYellowDrops = 23;
 constexpr int kLabelEntry = 400;
 constexpr int kLabelQuit = 133;
 constexpr int kLabelBait = 134;
+constexpr int kLabelLadderMessage = 402;
 
 // The event messages Expanded copies from Norune's e01_1.mes (the entry menu, the no-rod line, the
 // quit menu) and the catch bubble from its e01talk_1.mes.
@@ -66,6 +69,10 @@ constexpr int kMesEntryMenu = 20;
 constexpr int kMesNoRod = 21;
 constexpr int kMesQuitMenu = 22;
 constexpr int kMesCatch = 2000;
+// The "tide too high" line: Expanded's own text (its event message 23), here under a number no
+// town uses.
+constexpr int  kMesLadder = 9023;
+constexpr char kLadderLine[] = "The tide is too high to climb down.";
 
 constexpr int kFishingRod = 185;
 
@@ -87,7 +94,6 @@ constexpr float kVanillaCamHeight = 40.0f;
 constexpr float kQueensWallTop = 70.0f;
 constexpr float kQueensWallClear = 4.0f;
 constexpr float kQueensCamMin = 12.0f;
-constexpr float kQueensLowTide = 15.0f;     // below this level the canal is drained
 constexpr float kQueensFishDepthLow = 7.0f; // the fish and the hook at low tide
 
 // FishingCastPayout's tunables.
@@ -124,13 +130,28 @@ struct Spot {
     float       sign[3];        // the sign's base
     float       sign_yaw;       // its turn, degrees
     bool        sign_solid;     // whether you bump into it (it stands on walkable ground)
+    int         label;          // the trigger's event label
 };
 
 const Spot kSpots[] = {
-    {kMapQueens,      "e03", "Queens canal",        6, -240.0f, -100.0f, 900.0f,  150.0f, kNaN,  10.0f,  {250.0f, 70.0f, -70.0f}, {250.0f, 70.0f, -70.0f}, 0.0f,     14.08f, kVanillaCamHeight, true,  {250.0f, 70.0f, -64.0f}, 180.0f, true },
-    {kMapBrownboo,    "s04", "Brownboo lake",       5, -250.0f, -240.0f, 250.0f,  240.0f, 0.0f,  -15.0f, {212.0f, 12.0f, -53.0f}, {212.0f, 10.0f, -53.0f}, 3.14159f, 6.0f,   kVanillaCamHeight, false, {212.0f, 9.0f, -61.0f},  0.0f,   false},
-    {kMapYellowDrops, "s13", "Yellow Drops liquid", 7, -692.0f, -156.0f, -378.0f, 270.0f, 5.25f, -15.0f, {-465.0f, 30.0f, 40.0f}, {-468.0f, 30.0f, 40.0f}, -1.5708f, 8.0f,   30.0f,             true,  {-465.0f, 30.0f, 40.0f}, 90.0f,  true },
+    {kMapQueens,      "e03", "Queens canal",        6, -240.0f, -100.0f, 900.0f,  150.0f, kNaN,  10.0f,  {250.0f, 70.0f, -70.0f}, {250.0f, 70.0f, -70.0f}, 0.0f,     14.08f, kVanillaCamHeight, true,  {250.0f, 70.0f, -64.0f}, 180.0f, true,  400},
+    // The canal floor, under the east bridge: reached down the ladder at low tide.
+    {kMapQueens,      "e03", "Queens canal floor",  6, -240.0f, -100.0f, 900.0f,  150.0f, kNaN,  0.0f,   {794.0f, 0.0f, 0.0f},    {794.0f, 0.0f, 0.0f},    1.5708f,  7.0f,   20.0f,             false, {800.0f, 0.0f, 0.0f},    -90.0f, true,  401},
+    {kMapBrownboo,    "s04", "Brownboo lake",       5, -250.0f, -240.0f, 250.0f,  240.0f, 0.0f,  -15.0f, {212.0f, 12.0f, -53.0f}, {212.0f, 10.0f, -53.0f}, 3.14159f, 6.0f,   kVanillaCamHeight, false, {212.0f, 9.0f, -61.0f},  0.0f,   false, 400},
+    {kMapYellowDrops, "s13", "Yellow Drops liquid", 7, -692.0f, -156.0f, -378.0f, 270.0f, 5.25f, -15.0f, {-465.0f, 30.0f, 40.0f}, {-468.0f, 30.0f, 40.0f}, -1.5708f, 8.0f,   30.0f,             true,  {-465.0f, 30.0f, 40.0f}, 90.0f,  true,  400},
 };
+
+// The canal ladder (SignPlacements, CanalLadderCarve): its climb points, world space, and its
+// rungs; the "tide too high" point sits on the climb-down end. The ladder rails' ripples
+// (CanalWaterEffects.PoleRipples) are at x 701 and 711, z 48.
+constexpr float kLadderBottom[3] = {706.0f, 0.0f, 40.9f};
+constexpr float kLadderTop[3] = {706.0f, 70.0f, 54.9f};
+constexpr int   kLadderRungsBottom = 12;
+constexpr int   kLadderRungsTop = 2;
+constexpr float kLadderRailX[2] = {701.0f, 711.0f};
+constexpr float kLadderRailZ = 48.0f;
+constexpr float kLowTideLevel = 10.0f; // CanalTide.LowTideThreshold
+constexpr int   kLadderTextureBlock = 0x3D;
 
 // FishingCollision.BrownbooLadders: the in-water ladders, whose top platforms the float must not
 // land on.
@@ -159,9 +180,17 @@ constexpr int kGatherCapacity = 16384;
 
 // ── State ────────────────────────────────────────────────────────────────────────────────────
 
-const Spot *g_spot = nullptr;  // the town's spot
-bool        g_session = false; // a session started from the spot is under way
-int         g_point = -1;      // the trigger's event point
+std::vector<const Spot *> g_town;            // the town's spots
+const Spot               *g_spot = nullptr;  // the spot fished (or about to be), else the town's first
+bool                      g_session = false; // a session started from a spot is under way
+
+// Every event point added (the triggers and the ladder's), kept as added so a lost one goes back.
+struct Added {
+    int            index;
+    ED_EVENT_POINT point;
+};
+
+std::vector<Added> g_points;
 
 alignas(16) CCPoly g_gather[kGatherCapacity];
 alignas(16) CCPoly g_polys[kGatherCapacity];
@@ -194,7 +223,17 @@ struct Sign {
 };
 
 Sign g_sign;
+Sign g_ladder;
 int  g_last_mode = -1;
+
+// The ripples (CanalWaterEffects): how long you've stood still, and the ring timers.
+float g_last_pos[3] = {0.0f, 0.0f, 0.0f};
+int   g_still_frames = 0;
+int   g_wade_timer = 0;
+int   g_rail_timer = 0;
+
+dc::text::GameTextFile g_ladder_text;
+bool                   g_ladder_text_set = false;
 
 // ── Logging ──────────────────────────────────────────────────────────────────────────────────
 
@@ -211,7 +250,11 @@ void Log(std::string_view line) {
 
 // Whether the spot's own town is the one loaded (not a building in it).
 bool Here() {
-    return g_spot != nullptr && MapNo == g_spot->map_no && std::string_view(EditMapName) == g_spot->map_name;
+    return !g_town.empty() && MapNo == g_town[0]->map_no && std::string_view(EditMapName) == g_town[0]->map_name;
+}
+
+bool QueensTown() {
+    return Here() && g_town[0]->map_no == kMapQueens;
 }
 
 bool IsQueens() {
@@ -223,7 +266,7 @@ float QueensWater() {
 }
 
 bool QueensLowTide() {
-    return QueensWater() < kQueensLowTide;
+    return QueensWater() <= kLowTideLevel;
 }
 
 float SpotWater() {
@@ -323,6 +366,20 @@ short *FindMessage(std::vector<std::uint8_t> &file, int line) {
         if (line == body[i * 2 + 1]) {
             const std::size_t at = 1 + static_cast<std::size_t>(count) + static_cast<std::size_t>(static_cast<unsigned short>(body[i * 2 + 2]));
             return at < total ? &words[at] : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+short *FindWords(short *file, int line) {
+    if (file == nullptr) {
+        return nullptr;
+    }
+    const int count = file[0];
+    short    *body = &file[1];
+    for (int i = 0; i < count; i++) {
+        if (line == body[i * 2 + 1]) {
+            return &body[count] + static_cast<unsigned short>(body[i * 2 + 2]);
         }
     }
     return nullptr;
@@ -490,6 +547,18 @@ bool KeepPicture(std::vector<std::uint8_t> &pak, std::string_view picture, std::
     return false;
 }
 
+// Builds a borrowed model's frames from its MDS bytes.
+bool BuildModel(Sign &model, const std::vector<std::uint8_t> &mds, std::size_t arena_bytes) {
+    model.mds.assign((mds.size() + 15) / 16, u_long128{});
+    std::memcpy(model.mds.data(), mds.data(), mds.size());
+    model.arena.assign(arena_bytes / 16, u_long128{});
+    model.alloc.base = reinterpret_cast<u_char *>(model.arena.data());
+    model.alloc.used = 0;
+    model.alloc.limit = static_cast<int>(arena_bytes / 16);
+    model.frame = LoadMDSFile(reinterpret_cast<u_int *>(model.mds.data()), &model.alloc, 0, nullptr, nullptr);
+    return model.frame != nullptr;
+}
+
 void BuildSign() {
     if (g_sign.tried) {
         return;
@@ -508,18 +577,8 @@ void BuildSign() {
     if (why == nullptr && !KeepPicture(pak, "e01b24", g_sign.image)) {
         why = "e01b24 is not in gedit/e04/img.pak";
     }
-    if (why == nullptr) {
-        constexpr std::size_t kArena = 128 * 1024;
-        g_sign.mds.assign((mds.size() + 15) / 16, u_long128{});
-        std::memcpy(g_sign.mds.data(), mds.data(), mds.size());
-        g_sign.arena.assign(kArena / 16, u_long128{});
-        g_sign.alloc.base = reinterpret_cast<u_char *>(g_sign.arena.data());
-        g_sign.alloc.used = 0;
-        g_sign.alloc.limit = static_cast<int>(kArena / 16);
-        g_sign.frame = LoadMDSFile(reinterpret_cast<u_int *>(g_sign.mds.data()), &g_sign.alloc, 0, nullptr, nullptr);
-        if (g_sign.frame == nullptr) {
-            why = "the sign model did not build";
-        }
+    if (why == nullptr && !BuildModel(g_sign, mds, 128 * 1024)) {
+        why = "the sign model did not build";
     }
     if (why != nullptr) {
         Log(std::format("fishing sign NOT LOADED: {}", why));
@@ -529,13 +588,50 @@ void BuildSign() {
     Log(std::format("fishing sign loaded ({} byte model, {} byte picture)", mds.size(), g_sign.image.size() * 16));
 }
 
-void EnterSignTexture() {
-    if (g_sign.frame == nullptr || g_sign.image.empty()) {
+// The canal ladder: the Moon Factory's hasigo1 (CanalLadderCarve) with its e05t06 picture.
+void BuildLadder() {
+    if (g_ladder.tried) {
         return;
     }
-    TexManager.DeleteTextureBlock(kSignTextureBlock);
-    TexManager.EnterIMGFile(reinterpret_cast<u_char *>(g_sign.image.data()), kSignTextureBlock, 0, 0);
-    g_sign.entered = true;
+    g_ladder.tried = true;
+    std::vector<std::uint8_t> scene;
+    std::vector<std::uint8_t> pak;
+    std::string               why;
+    if (!dc::data::DataReadReadFile("gedit/e05/scene.scn", scene) || !dc::data::DataReadReadFile("gedit/e05/img.pak", pak)) {
+        why = "gedit/e05/scene.scn or img.pak not readable";
+    }
+    std::vector<std::uint8_t> mds;
+    if (why.empty()) {
+        mds = TownCanalLadderModel(scene, why);
+    }
+    if (why.empty() && !KeepPicture(pak, "e05t06", g_ladder.image)) {
+        why = "e05t06 is not in gedit/e05/img.pak";
+    }
+    if (why.empty() && !BuildModel(g_ladder, mds, 512 * 1024)) {
+        why = "the ladder model did not build";
+    }
+    if (!why.empty()) {
+        Log(std::format("canal ladder NOT LOADED: {}", why));
+        g_ladder.frame = nullptr;
+        return;
+    }
+    Log(std::format("canal ladder loaded ({} byte model, {} byte picture)", mds.size(), g_ladder.image.size() * 16));
+}
+
+void EnterTexture(Sign &model, int block) {
+    if (model.frame == nullptr || model.image.empty()) {
+        return;
+    }
+    TexManager.DeleteTextureBlock(block);
+    TexManager.EnterIMGFile(reinterpret_cast<u_char *>(model.image.data()), block, 0, 0);
+    model.entered = true;
+}
+
+void EnterTextures() {
+    EnterTexture(g_sign, kSignTextureBlock);
+    if (QueensTown()) {
+        EnterTexture(g_ladder, kLadderTextureBlock);
+    }
 }
 
 void InvalidateWorld(CFrame *frame) {
@@ -545,46 +641,179 @@ void InvalidateWorld(CFrame *frame) {
     }
 }
 
-// ── The trigger ──────────────────────────────────────────────────────────────────────────────
-
-bool PointIsOurs(int index) {
-    if (EditMapInfo == nullptr || index <= 0 || index >= 0x100) {
-        return false;
-    }
-    const ED_EVENT_POINT &p = EditMapInfo->work.events.points[index];
-    return p.event_type == ED_EVENT_POINT_EVENT && p.side == kLabelEntry && p.parts_no < 0 && p.map_object == nullptr &&
-           std::fabs(p.position[0] - g_spot->trig[0]) < 0.01f && std::fabs(p.position[2] - g_spot->trig[2]) < 0.01f;
+// Draws a model with its root at x, y, z turned yaw degrees about the vertical.
+void DrawModel(Sign &model, int block, const float *at, float yaw_degrees) {
+    CFrame       *root = model.frame;
+    const float   yaw = yaw_degrees * kPi / 180.0f;
+    const float   c = std::cos(yaw);
+    const float   s = std::sin(yaw);
+    sceVu0FMATRIX place = {};
+    place[0][0] = c;
+    place[0][2] = -s;
+    place[1][1] = 1.0f;
+    place[2][0] = s;
+    place[2][2] = c;
+    place[3][0] = at[0];
+    place[3][1] = at[1];
+    place[3][2] = at[2];
+    place[3][3] = 1.0f;
+    root->parent = nullptr;
+    root->reference = 0;
+    root->srt = 0;
+    std::memcpy(root->local, place, sizeof(place));
+    InvalidateWorld(root);
+    TexManager.ReloadTexture(Vif1Packet, block);
+    MGDraw(root);
 }
 
-void AddTrigger() {
-    g_point = -1;
-    if (g_spot == nullptr || EditMapInfo == nullptr) {
-        return;
+// ── The event points ─────────────────────────────────────────────────────────────────────────
+
+ED_EVENT_POINT Point(int type, const float *at, float range) {
+    ED_EVENT_POINT p{};
+    p.enabled = true;
+    p.event_type = type;
+    p.parts_no = -1;
+    p.map_object = nullptr;
+    p.frame = nullptr;
+    p.start_time = 7.0f; // start == end: always on (ConvertTime of 0 to 24)
+    p.end_time = 7.0f;
+    p.position[0] = at[0];
+    p.position[1] = at[1];
+    p.position[2] = at[2];
+    p.position[3] = 1.0f;
+    p.trigger_range[0] = range;
+    p.trigger_range[1] = range;
+    p.trigger_range[2] = range;
+    return p;
+}
+
+bool StillThere(const Added &a) {
+    if (EditMapInfo == nullptr || a.index <= 0 || a.index >= 0x100) {
+        return false;
+    }
+    const ED_EVENT_POINT &p = EditMapInfo->work.events.points[a.index];
+    return p.event_type == a.point.event_type && p.side == a.point.side && p.parts_no < 0 && p.map_object == nullptr &&
+           std::fabs(p.position[0] - a.point.position[0]) < 0.01f && std::fabs(p.position[1] - a.point.position[1]) < 0.01f &&
+           std::fabs(p.position[2] - a.point.position[2]) < 0.01f;
+}
+
+// Puts the point in the first free slot; its index, or -1.
+int PlacePoint(const ED_EVENT_POINT &want) {
+    if (EditMapInfo == nullptr) {
+        return -1;
     }
     ED_EVENT_POINT *points = EditMapInfo->work.events.points;
     ED_EVENT_POINT *p = GetNewEventPoint(points, 0x100);
     if (p == nullptr) {
-        Log(std::format("{}: no free event point for the fishing trigger", g_spot->name));
+        return -1;
+    }
+    *p = want;
+    const int index = static_cast<int>(p - points);
+    EditMapInfo->event_count = std::max(EditMapInfo->event_count, index + 1);
+    return index;
+}
+
+void AddPoint(const ED_EVENT_POINT &want, std::string_view what) {
+    const int index = PlacePoint(want);
+    if (index < 0) {
+        Log(std::format("no free event point for {}", what));
         return;
     }
-    *p = ED_EVENT_POINT{};
-    p->enabled = true;
-    p->event_type = ED_EVENT_POINT_EVENT;
-    p->parts_no = -1;
-    p->map_object = nullptr;
-    p->frame = nullptr;
-    p->side = kLabelEntry;
-    p->start_time = 7.0f; // start == end: always on (ConvertTime of 0 to 24)
-    p->end_time = 7.0f;
-    p->position[0] = g_spot->trig[0];
-    p->position[1] = g_spot->trig[1];
-    p->position[2] = g_spot->trig[2];
-    p->position[3] = 1.0f;
-    p->trigger_range[0] = 10.0f;
-    p->trigger_range[1] = 10.0f;
-    p->trigger_range[2] = 10.0f;
-    g_point = static_cast<int>(p - points);
-    EditMapInfo->event_count = std::max(EditMapInfo->event_count, g_point + 1);
+    g_points.push_back({index, want});
+}
+
+void AddPoints() {
+    g_points.clear();
+    for (const Spot *spot : g_town) {
+        ED_EVENT_POINT p = Point(ED_EVENT_POINT_EVENT, spot->trig, 10.0f);
+        p.side = spot->label;
+        AddPoint(p, spot->name);
+    }
+    if (!QueensTown() || g_ladder.frame == nullptr) {
+        return;
+    }
+    // EdInitEventPoint's ladder pair: each holds the other end, the bottom's rungs and the top's.
+    ED_EVENT_POINT bottom = Point(ED_EVENT_POINT_LADDER_BOTTOM, kLadderBottom, 6.0f);
+    bottom.side = kLadderRungsBottom;
+    bottom.linked_value = kLadderRungsTop;
+    std::memcpy(bottom.extent, kLadderTop, sizeof(kLadderTop));
+    bottom.extent[3] = 1.0f;
+    ED_EVENT_POINT top = Point(ED_EVENT_POINT_LADDER_TOP, kLadderTop, 6.0f);
+    top.side = kLadderRungsBottom;
+    top.linked_value = kLadderRungsTop;
+    std::memcpy(top.extent, kLadderBottom, sizeof(kLadderBottom));
+    top.extent[3] = 1.0f;
+    ED_EVENT_POINT message = Point(ED_EVENT_POINT_EVENT, kLadderTop, 8.0f);
+    message.side = kLabelLadderMessage;
+    AddPoint(bottom, "the ladder's bottom");
+    AddPoint(top, "the ladder's top");
+    AddPoint(message, "the ladder's tide line");
+}
+
+// A lost point (the town rebuilt its list) goes back.
+void KeepPoints() {
+    for (Added &a : g_points) {
+        if (!StillThere(a)) {
+            const int index = PlacePoint(a.point);
+            if (index >= 0) {
+                Log(std::format("event point {} put back (slot {})", a.point.side, index));
+                a.index = index;
+            }
+        }
+    }
+}
+
+// CanalTide.LadderGateApply: at low tide the climb is on and the tide line off; otherwise the
+// other way round, so X at the top gives "The tide is too high to climb down."
+void LadderGate() {
+    if (!QueensTown() || EditMapInfo == nullptr) {
+        return;
+    }
+    const bool low = QueensLowTide();
+    for (const Added &a : g_points) {
+        ED_EVENT_POINT &p = EditMapInfo->work.events.points[a.index];
+        if (!StillThere(a)) {
+            continue;
+        }
+        if (p.event_type == ED_EVENT_POINT_LADDER_BOTTOM || p.event_type == ED_EVENT_POINT_LADDER_TOP) {
+            p.enabled = low;
+        } else if (p.event_type == ED_EVENT_POINT_EVENT && p.side == kLabelLadderMessage) {
+            p.enabled = !low;
+        }
+    }
+}
+
+// CanalWaterEffects' ripples, with the game's own ripple ring: under you while you stand still in
+// the drained canal, and round the ladder's two rails at the water's level.
+void Ripples() {
+    if (!QueensTown() || Chara == nullptr || (GameMode != ED_MODE_WALK && GameMode != ED_MODE_FISHING)) {
+        return;
+    }
+    const float   level = QueensWater();
+    sceVu0FVECTOR p;
+    Chara->GetPosition(p);
+    const float moved = std::fabs(p[0] - g_last_pos[0]) + std::fabs(p[1] - g_last_pos[1]) + std::fabs(p[2] - g_last_pos[2]);
+    g_last_pos[0] = p[0];
+    g_last_pos[1] = p[1];
+    g_last_pos[2] = p[2];
+    g_still_frames = moved < 0.17f ? g_still_frames + 1 : 0;
+    const bool wading = QueensLowTide() && p[1] <= level && std::fabs(p[2]) <= 70.0f;
+    if (wading && g_still_frames >= 9) {
+        if (g_wade_timer-- <= 0) {
+            sceVu0FVECTOR at = {p[0], level + 0.2f, p[2], 1.0f};
+            EffectHamon(&EdEffectGroup, at, 11.0f);
+            g_wade_timer = 30;
+        }
+    } else {
+        g_wade_timer = 0;
+    }
+    if (g_ladder.frame != nullptr && g_rail_timer-- <= 0) {
+        for (float x : kLadderRailX) {
+            sceVu0FVECTOR at = {x, level + 0.2f, kLadderRailZ, 1.0f};
+            EffectHamon(&EdEffectGroup, at, 5.5f);
+        }
+        g_rail_timer = 40;
+    }
 }
 
 // ── Villagers (FishingVillagers.HideForSession) ──────────────────────────────────────────────
@@ -616,6 +845,7 @@ enum class Ev {
     Entry,
     Quit,
     Bait,
+    LadderMessage,
 };
 
 struct Event {
@@ -903,8 +1133,34 @@ bool BaitStep() {
     }
 }
 
+// Label 402: at the top of the ladder while the tide is in, X for "The tide is too high to climb
+// down." (FishingScripts.BuildLadderMessageBytecode).
+bool LadderMessageStep() {
+    switch (g_ev.stage) {
+        case 0:
+            Ext(10);
+            if (GamePad.Down(PAD_CROSS) == 0) {
+                return false;
+            }
+            Ext(133, {I(-1), I(0)});
+            MessageOpen(kMesLadder);
+            g_ev.stage = 1;
+            return true;
+        case 1:
+            if (GamePad.Down(PAD_CROSS) == 0 && GamePad.Down(PAD_CIRCLE) == 0) {
+                return true;
+            }
+            MenuClose();
+            return false;
+        default:
+            return false;
+    }
+}
+
 bool RunStage() {
     switch (g_ev.kind) {
+        case Ev::LadderMessage:
+            return LadderMessageStep();
         case Ev::Entry:
             return EntryStep();
         case Ev::Quit:
@@ -1014,20 +1270,20 @@ void ClampPoint(float *pos, float *old, bool walls, bool fast_only) {
 
 // ── The sign's collision ─────────────────────────────────────────────────────────────────────
 
-void PushOffSign() {
-    if (g_spot == nullptr || !g_spot->sign_solid || Chara == nullptr || (GameMode != ED_MODE_WALK && GameMode != ED_MODE_FISHING)) {
+void PushOffSign(const Spot &spot) {
+    if (!spot.sign_solid || Chara == nullptr || (GameMode != ED_MODE_WALK && GameMode != ED_MODE_FISHING)) {
         return;
     }
     sceVu0FVECTOR p;
     Chara->GetPosition(p);
-    if (p[1] < g_spot->sign[1] - 2.0f || p[1] > g_spot->sign[1] + kSignBoxY) {
+    if (p[1] < spot.sign[1] - 2.0f || p[1] > spot.sign[1] + kSignBoxY) {
         return;
     }
-    const float yaw = g_spot->sign_yaw * kPi / 180.0f;
+    const float yaw = spot.sign_yaw * kPi / 180.0f;
     const float c = std::cos(yaw);
     const float s = std::sin(yaw);
-    const float dx = p[0] - g_spot->sign[0];
-    const float dz = p[2] - g_spot->sign[2];
+    const float dx = p[0] - spot.sign[0];
+    const float dz = p[2] - spot.sign[2];
     // world = lx * (c, -s) + lz * (s, c), in x and z
     float       lx = dx * c - dz * s;
     float       lz = dx * s + dz * c;
@@ -1054,8 +1310,8 @@ void PushOffSign() {
             lz = z1;
             break;
     }
-    p[0] = g_spot->sign[0] + lx * c + lz * s;
-    p[2] = g_spot->sign[2] - lx * s + lz * c;
+    p[0] = spot.sign[0] + lx * c + lz * s;
+    p[2] = spot.sign[2] - lx * s + lz * c;
     Chara->SetPosition(p);
 }
 
@@ -1064,13 +1320,18 @@ void PushOffSign() {
 // ── Public ───────────────────────────────────────────────────────────────────────────────────
 
 void FishingSpotsMapLoaded() {
+    g_town.clear();
+    g_points.clear();
     g_spot = nullptr;
     g_session = false;
     g_ev = Event{};
-    g_point = -1;
     g_wall_latch = false;
     g_paying_out = false;
     g_sign.entered = false;
+    g_ladder.entered = false;
+    g_still_frames = 0;
+    g_wade_timer = 0;
+    g_rail_timer = 0;
     RestoreLine();
     g_below = kVanillaDistp;
     if (!std::isnan(g_last_rest)) {
@@ -1079,34 +1340,44 @@ void FishingSpotsMapLoaded() {
     }
     for (const Spot &s : kSpots) {
         if (s.map_no == MapNo && std::string_view(EditMapName) == s.map_name) {
-            g_spot = &s;
+            g_town.push_back(&s);
         }
     }
-    if (g_spot == nullptr) {
+    if (g_town.empty()) {
         return;
     }
+    g_spot = g_town[0];
     LoadNoruneText();
-    AddTrigger();
     BuildSign();
-    // The picture goes in on the first frame drawn, once the town's own textures are in.
+    if (QueensTown()) {
+        BuildLadder();
+        if (!g_ladder_text_set) {
+            g_ladder_text.Set(kMesLadder, kLadderLine);
+            g_ladder_text_set = true;
+        }
+    }
+    AddPoints();
+    LadderGate();
+    // The pictures go in on the first frame drawn, once the town's own textures are in.
     g_last_mode = GameMode;
-    Log(std::format("{}: fishing spot ready (trigger point {}, sign {}, {} fish walls)", g_spot->name, g_point,
-                    g_sign.frame != nullptr ? "drawn" : "missing", TownFishingWalls(EditMapName).size()));
+    for (const Spot *spot : g_town) {
+        Log(std::format("{}: fishing spot ready (sign {}, {} fish walls)", spot->name, g_sign.frame != nullptr ? "drawn" : "missing",
+                        TownFishingWalls(EditMapName).size()));
+    }
+    if (QueensTown()) {
+        Log(std::format("Queens canal ladder {} ({} event points added)", g_ladder.frame != nullptr ? "placed" : "missing", g_points.size()));
+    }
 }
 
 void FishingSpotsStep() {
     if (!Here()) {
         return;
     }
-    if (!PointIsOurs(g_point)) {
-        AddTrigger();
-        if (g_point >= 0) {
-            Log(std::format("{}: fishing trigger put back (point {})", g_spot->name, g_point));
-        }
-    }
+    KeepPoints();
+    LadderGate();
     // The town's textures are loaded again across a time change.
     if (g_last_mode == ED_MODE_TIME_CHANGE && GameMode != ED_MODE_TIME_CHANGE) {
-        EnterSignTexture();
+        EnterTextures();
     }
     g_last_mode = GameMode;
 
@@ -1124,50 +1395,64 @@ void FishingSpotsStep() {
         g_last_rest = rest;
     }
 
-    PushOffSign();
+    for (const Spot *spot : g_town) {
+        PushOffSign(*spot);
+    }
+    Ripples();
 }
 
 void FishingSpotsDraw() {
-    if (!Here() || g_sign.frame == nullptr) {
+    if (!Here()) {
         return;
     }
-    if (!g_sign.entered) {
-        EnterSignTexture();
+    if ((g_sign.frame != nullptr && !g_sign.entered) || (QueensTown() && g_ladder.frame != nullptr && !g_ladder.entered)) {
+        EnterTextures();
     }
-    CFrame       *root = g_sign.frame;
-    const float   yaw = g_spot->sign_yaw * kPi / 180.0f;
-    const float   c = std::cos(yaw);
-    const float   s = std::sin(yaw);
-    sceVu0FMATRIX place = {};
-    place[0][0] = c;
-    place[0][2] = -s;
-    place[1][1] = 1.0f;
-    place[2][0] = s;
-    place[2][2] = c;
-    place[3][0] = g_spot->sign[0];
-    place[3][1] = g_spot->sign[1];
-    place[3][2] = g_spot->sign[2];
-    place[3][3] = 1.0f;
-    root->parent = nullptr;
-    root->reference = 0;
-    root->srt = 0;
-    std::memcpy(root->local, place, sizeof(place));
-    InvalidateWorld(root);
-    TexManager.ReloadTexture(Vif1Packet, kSignTextureBlock);
-    MGDraw(root);
+    if (g_sign.frame != nullptr) {
+        for (const Spot *spot : g_town) {
+            DrawModel(g_sign, kSignTextureBlock, spot->sign, spot->sign_yaw);
+        }
+    }
+    if (QueensTown() && g_ladder.frame != nullptr) {
+        static constexpr float kOrigin[3] = {0.0f, 0.0f, 0.0f};
+        DrawModel(g_ladder, kLadderTextureBlock, kOrigin, 0.0f);
+    }
 }
 
 bool FishingEventOwns(int no, const void *program, bool has_label) {
     if (!Here() || has_label || program == nullptr || program != EdEventData) {
         return false;
     }
-    return no == kLabelEntry || no == kLabelQuit || no == kLabelBait;
+    if (no == kLabelQuit || no == kLabelBait) {
+        return true;
+    }
+    if (no == kLabelLadderMessage) {
+        return QueensTown();
+    }
+    for (const Spot *spot : g_town) {
+        if (spot->label == no) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool FishingEventStart(int no) {
     g_ev = Event{};
-    g_ev.kind = no == kLabelEntry ? Ev::Entry : no == kLabelQuit ? Ev::Quit
-                                                                 : Ev::Bait;
+    if (no == kLabelQuit) {
+        g_ev.kind = Ev::Quit;
+    } else if (no == kLabelBait) {
+        g_ev.kind = Ev::Bait;
+    } else if (no == kLabelLadderMessage) {
+        g_ev.kind = Ev::LadderMessage;
+    } else {
+        g_ev.kind = Ev::Entry;
+        for (const Spot *spot : g_town) {
+            if (spot->label == no && !g_session) {
+                g_spot = spot;
+            }
+        }
+    }
     const bool running = RunStage();
     if (!running) {
         g_ev.kind = Ev::None;
@@ -1208,6 +1493,13 @@ short *FishingSpotText(ClsMes *mes, int line) {
     }
     if (line == kMesCatch && mes == &EditMes1) {
         return FindMessage(g_norune_talk, line);
+    }
+    if (line == kMesLadder && QueensTown()) {
+        for (ClsMes *window : EdEventInfo.messages) {
+            if (window == mes) {
+                return FindWords(g_ladder_text.Data(), line);
+            }
+        }
     }
     return nullptr;
 }
