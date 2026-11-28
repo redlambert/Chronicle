@@ -20,6 +20,7 @@
 
 #include "expanded_camera.hpp"
 #include "expanded_fishing.hpp"
+#include "expanded_fishing_spots.hpp"
 #include "expanded_weapons.hpp"
 #include "edit.hpp"
 #include "editground.hpp"
@@ -2123,8 +2124,9 @@ void EdMoveChara() {
     if (EdMoveCharaInfo.fishing != 0) {
         EdViewModeOff();
 
+        // Dark Cloud Expanded: the new fishing spots' camera heights (vanilla 40).
         if (EdDebugMoveFlag == 0) {
-            camera->SetHeight(40.0f);
+            camera->SetHeight(expanded::FishingCameraHeight());
         }
 
         sceVu0FVECTOR stand;
@@ -2582,7 +2584,11 @@ void EdMoveChara() {
         sceVu0FVECTOR before;
         sceVu0FVECTOR after;
         FishLineGetUki(before);
+        // Dark Cloud Expanded: the new fishing spots' cast pay-out, and the Queens bridges stopping
+        // a cast.
+        expanded::FishingLineBeforeStep();
         FishLineStep(rod, rod);
+        expanded::FishingLineAfterStep();
         FishingStepFish();
         // Dark Cloud Expanded: fish turn toward the angler (fish steering).
         expanded::FishingSteer(rod);

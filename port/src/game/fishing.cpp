@@ -1,6 +1,7 @@
 #include "fishing.hpp"
 
 #include "expanded_fishing.hpp"
+#include "expanded_fishing_spots.hpp"
 #include "expanded_weapons.hpp"
 
 #include <libgraph.h>
@@ -137,7 +138,10 @@ void FishingLoad(CDataAlloc2<1> *alloc, int slot) {
         UkiFrame->SetAttr(attr, 1, 0x200);
     }
 
-    cpoly = reinterpret_cast<CCPoly *>(alloc->Alloc(0x1800));
+    // Dark Cloud Expanded: the session's polygons in a buffer of their own (retail's 0x1800 quads
+    // held 1,228), the allocation kept so the rest of the arena is laid out as retail's.
+    alloc->Alloc(0x1800);
+    cpoly = expanded::FishingPolyBuffer();
     cpoly_num = 0;
     SndSPSeLoad(0x2F);
 }
@@ -155,14 +159,16 @@ void FishingLoadFish(int spot, CDataAlloc2<1> *alloc, int slot) {
 
     Fish = new (reinterpret_cast<u_long128 *>(alloc->Alloc(0xD8C))) CFish[6];
     fish_texb = slot;
-    FishNum = 5;
+    // Dark Cloud Expanded (ElfFishingPatches.PatchFishingLoadFish): six fish at every spot, but four
+    // at Norune and five at the Muska Lacka Oasis (retail: five, and four at both).
+    FishNum = 6;
 
     if (spot == 0) {
         FishNum = 4;
     }
 
     if (spot == 4) {
-        FishNum = 4;
+        FishNum = 5;
     }
 
     if (DebugMode) {
@@ -248,8 +254,9 @@ void FishingLoadFish(int spot, CDataAlloc2<1> *alloc, int slot) {
                         kind = 4;
                     }
 
+                    // Dark Cloud Expanded: Gummy is a Niler here.
                     if (rand_value == 2) {
-                        kind = 6;
+                        kind = 7;
                     }
                 }
 
@@ -262,7 +269,8 @@ void FishingLoadFish(int spot, CDataAlloc2<1> *alloc, int slot) {
                 } else if (roll < 40) {
                     kind = 3;
                 } else if (roll < 60) {
-                    kind = 11;
+                    // Dark Cloud Expanded: Piccoly is a Gobbler here.
+                    kind = 1;
                 } else if (roll < 80) {
                     kind = 12;
                 } else {
@@ -291,11 +299,32 @@ void FishingLoadFish(int spot, CDataAlloc2<1> *alloc, int slot) {
                 }
 
                 break;
+            // Dark Cloud Expanded's new spots, as its loader bakes them. Brownboo: Piccoly, Piccoly,
+            // Negie or Gummy, and one in fifty a Garayan (one in five of those a Baron).
+            case 5:
+                if (rand_value % 50 == 0) {
+                    kind = rand() % 5 == 0 ? 17 : 5;
+                } else {
+                    static constexpr int kBrownboo[4] = {11, 11, 14, 6};
+                    kind = kBrownboo[rand_value % 4];
+                }
+
+                break;
+            // The Queens canal: all Bobos.
+            case 6:
+                kind = 0;
+                break;
+            // Yellow Drops: Tarton, Nonky, Negie or Bon.
+            case 7: {
+                static constexpr int kYellowDrops[4] = {10, 2, 14, 12};
+                kind = kYellowDrops[rand_value % 4];
+                break;
+            }
             default:
                 break;
         }
 
-        if (DebugMode) {
+        if (DebugMode && spot >= 0 && spot < 5) {
             static constexpr std::array<std::array<int, 8>, 5> fish_type = {
                 {{1, 2, 6, 7, 1, 2, 6, 7},
                  {1, 4, 9, 10, 1, 4, 9, 10},
@@ -397,6 +426,8 @@ float FishingGetWaterLevel() {
 }
 
 void FishingSetCPoly(CCPoly *polys, int count) {
+    count = std::min(count, expanded::FishingPolyCapacity());
+
     for (int i = 0; i < count; i++) {
         cpoly[i] = polys[i];
     }
@@ -460,7 +491,8 @@ void FishingInitFish(CBoxVu0 bounds) {
 
     for (int i = 0; i < FishNum; i++) {
         position[0] = 0.5f * (bounds.max[0] + bounds.min[0]);
-        position[1] = WaterLevel - 12.0f;
+        // Dark Cloud Expanded: the new fishing spots' fish swim shallower (vanilla 12 under).
+        position[1] = WaterLevel - expanded::FishingFishDepth();
         position[2] = 0.5f * (bounds.max[2] + bounds.min[2]);
         Fish[i].SetPosition(position);
         Fish[i].SetCPoly(cpoly, cpoly_num);
@@ -652,7 +684,8 @@ void FishLineInit(float *position) {
         sceVu0CopyVector(point[i], p);
         sceVu0CopyVector(old_p[i], p);
         sceVu0CopyVector(velo[i], zero);
-        p[1] -= distp;
+        // Dark Cloud Expanded: the line split at the float (point 18), the rest below it set apart.
+        p[1] -= i + 1 <= 18 ? distp : expanded::FishLineBelow();
     }
 
     for (auto &hook_point : hookp) {
@@ -764,6 +797,12 @@ int FishingCheckUkiHook() {
         }
     }
 
+    // Dark Cloud Expanded: at Queens a float dragged into the canal walls or the bridges spoils the
+    // cast.
+    if (expanded::FishingUkiDragged(uki_pos)) {
+        return 1;
+    }
+
     float water = 5.0f + FishingGetWaterLevel();
 
     if (hook_pos[1] <= water && uki_pos[1] <= water) {
@@ -815,7 +854,8 @@ void FishLineStep(float *rod_position, float * /*unused*/) {
             sceVu0Normalize(normal, cpoly[hit_no].normal);
             float slope = normal[1] < 0.0f ? -normal[1] : normal[1];
 
-            if (slope > 0.2f) {
+            // Dark Cloud Expanded: at Queens the float is not lifted onto a floor overhead.
+            if (slope > 0.2f && !expanded::FishingSkipUkiLift(hit[1])) {
                 UkiGroundLevel = 1.0f + hit[1];
             }
         }
@@ -870,7 +910,8 @@ void FishLineStep(float *rod_position, float * /*unused*/) {
             float *current = point[i];
             sceVu0SubVector(diff, previous, current);
             float length = DistVector(diff);
-            float stretch = length - distp;
+            // Dark Cloud Expanded: the line split at the float (point 18), the rest below it set apart.
+            float stretch = length - (i <= 18 ? distp : expanded::FishLineBelow());
             float scale = vu0::Div(rest * stretch, length);
             weight = vu0::Div(weight * stretch, length);
             sceVu0ScaleVector(move0, diff, scale);

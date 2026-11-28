@@ -29,7 +29,9 @@
 
 #include "common.h"
 
+#include <array>
 #include <cstddef>
+#include <vector>
 
 namespace dc::game {
 struct EDIT_MAP_INFO;
@@ -48,6 +50,12 @@ void TownMapInfoLoaded(const char *map_name, EDIT_MAP_INFO *info);
  */
 void TownSceneLoaded(const char *map_name, u_int *scene, int *size, std::size_t capacity);
 
+/**
+ * Dark Cloud Expanded's fishing walls for the town (Queens' bridges, pipe and containment walls,
+ * Yellow Drops' west-bank waterline and pillar base), one triangle per row, built from the
+ * vanilla scene when it last loaded; empty for every other town.
+ */
+const std::vector<std::array<float, 9>> &TownFishingWalls(const char *map_name);
 /**
  * Test hook (--where): pressing R3 while walking a town writes your position and the floor under
  * you to logs/where.txt.

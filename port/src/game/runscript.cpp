@@ -13,6 +13,7 @@
 #include "battle_globals.hpp"
 #include "dataalloc.hpp"
 #include "editloop3.hpp"
+#include "expanded_fishing_spots.hpp"
 
 namespace dc::game {
 
@@ -326,6 +327,14 @@ void CRunScript::ext_func(int (**table)(RS_STACKDATA *, int), int count) {
 }
 
 void CRunScript::resume() {
+    // Dark Cloud Expanded: a fishing spot's native event (expanded_fishing_spots.cpp).
+    if (this == &EdEventScript && expanded::FishingEventActive()) {
+        if (!expanded::FishingEventStep()) {
+            end = 1;
+        }
+        return;
+    }
+
     if (pc != nullptr) {
         exe(pc);
     }
@@ -349,6 +358,21 @@ int CRunScript::run(int no) {
     func = nullptr;
 
     char *base = reinterpret_cast<char *>(prog);
+
+    // Dark Cloud Expanded: the new fishing spots' labels (the entry menu, the quit menu and the
+    // bait change) run as native events where the town's event.stb has none of its own.
+    if (this == &EdEventScript) {
+        expanded::FishingEventCancel();
+
+        if (no >= 0 && expanded::FishingEventOwns(no, prog, check_program(no) != 0)) {
+            pc = nullptr;
+            end = 0;
+            skip_wait = 0;
+            const bool running = expanded::FishingEventStart(no);
+            end = running ? 0 : 1;
+            return g_run_result = running ? 1 : 0;
+        }
+    }
 
     // The port's item-get event: the town's own routine, given the item (runscript.hpp).
     if (no == kEventItemGet && this == &EdEventScript) {

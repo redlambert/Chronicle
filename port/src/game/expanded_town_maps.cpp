@@ -3783,6 +3783,108 @@ constexpr PatchStep kQueensSteps[] = {
     {"canal west-end cap",          QueensCanalCap       },
 };
 
+// ── The fishing collision (TownScenePartBakes.QueensFishingTris, YellowDropsWestBank.WestbankFishWalls) ──
+// Expanded writes these as DCFC files beside the app and appends them to the fishing session's
+// polygons, so the fish stay in the water where the town's own collision is open. Here they are
+// made from the vanilla scene the first time the town loads, before its patch steps run.
+
+using FishWalls = std::vector<std::array<float, 9>>;
+
+// "obj40", "obj40_1" and so on: the number after "obj", or -1.
+int ObjNumber(std::string_view name) {
+    if (!name.starts_with("obj")) {
+        return -1;
+    }
+    int         n = 0;
+    std::size_t i = 3;
+    for (; i < name.size() && std::isdigit(static_cast<unsigned char>(name[i])); i++) {
+        n = n * 10 + (name[i] - '0');
+    }
+    return i == 3 ? -1 : n;
+}
+
+void AddWall(FishWalls &out, const Tri &t) {
+    out.push_back({static_cast<float>(t[0][0]), static_cast<float>(t[0][1]), static_cast<float>(t[0][2]), static_cast<float>(t[1][0]),
+                   static_cast<float>(t[1][1]), static_cast<float>(t[1][2]), static_cast<float>(t[2][0]), static_cast<float>(t[2][1]),
+                   static_cast<float>(t[2][2])});
+}
+
+// Queens: the canal's two bridges (obj40, obj44) and its pipe (obj9), then the authored walls.
+FishWalls QueensFishWalls(const Bytes &scn, const EDIT_MAP_INFO *info) {
+    FishWalls      out;
+    std::size_t    bridges = 0;
+    std::size_t    pipes = 0;
+    for (const PlacedMesh &pm : PlacedMeshes(scn, info)) {
+        const int n = ObjNumber(pm.name);
+        if (n != 40 && n != 44 && n != 9) {
+            continue;
+        }
+        for (const auto &t : pm.tris) {
+            if (t[0] < 0 || t[1] < 0 || t[2] < 0 || static_cast<std::size_t>(std::max({t[0], t[1], t[2]})) >= pm.verts.size()) {
+                continue;
+            }
+            AddWall(out, MakeTri(pm.verts[t[0]], pm.verts[t[1]], pm.verts[t[2]]));
+            (n == 9 ? pipes : bridges)++;
+        }
+    }
+    const Tris contain = TrisFromTable(map_data::kQueensFishContainTris);
+    for (const Tri &t : contain) {
+        AddWall(out, t);
+    }
+    Note(std::format("e03: fishing walls: bridges {} + pipes {} + containment {}", bridges, pipes, contain.size()));
+    return out;
+}
+
+// Yellow Drops: a wall along the bulged west-bank waterline, from the bank top down to y -24 (the
+// fish swim 8 under the water), then the mid-water pillar's base.
+FishWalls YellowDropsFishWalls() {
+    constexpr double kFishWallBottom = -24.0;
+    std::vector<Vec> chain = {
+        {-485.0, 16.0, -197.0}
+    };
+    for (std::size_t i = 0; i + 1 < kEdgeTop.size(); i++) {
+        chain.push_back(kEdgeTop[i]);
+        for (int k = 1; k <= kWbSubdiv; k++) {
+            chain.push_back(Lerp3(kEdgeTop[i], kEdgeTop[i + 1], k));
+        }
+    }
+    chain.push_back(kEdgeTop.back());
+    for (std::size_t i = 1; i < chain.size(); i++) {
+        chain[i][0] += WbProfile(chain[i][2]);
+    }
+    FishWalls out;
+    for (std::size_t i = 0; i + 1 < chain.size(); i++) {
+        const Vec &a = chain[i];
+        const Vec &b = chain[i + 1];
+        const Vec  ab = {a[0], kFishWallBottom, a[2]};
+        const Vec  bb = {b[0], kFishWallBottom, b[2]};
+        AddWall(out, MakeTri(a, b, bb));
+        AddWall(out, MakeTri(a, bb, ab));
+    }
+    const Tris pillar = TrisFromTable(map_data::kYellowDropsPillarBaseTris);
+    for (const Tri &t : pillar) {
+        AddWall(out, t);
+    }
+    Note(std::format("s13: fishing walls: west bank {} + pillar base {}", out.size() - pillar.size(), pillar.size()));
+    return out;
+}
+
+FishWalls FishWallsFor(std::string_view map, const Bytes &scn, const EDIT_MAP_INFO *info) {
+    try {
+        if (map == "e03") {
+            return QueensFishWalls(scn, info);
+        }
+        if (map == "s13") {
+            return YellowDropsFishWalls();
+        }
+    } catch (const std::exception &error) {
+        Note(std::format("{}: fishing walls skipped: {}", map, error.what()));
+    }
+    return {};
+}
+
+std::map<std::string, FishWalls, std::less<>> g_fish_walls;
+
 struct TownPatches {
     std::string_view           map;
     std::span<const PatchStep> steps;
@@ -3816,8 +3918,33 @@ bool g_where = false;
 
 } // namespace
 
+const std::vector<std::array<float, 9>> &TownFishingWalls(const char *map_name) {
+    static const FishWalls kNone;
+    if (map_name == nullptr) {
+        return kNone;
+    }
+    const auto it = g_fish_walls.find(std::string_view(map_name));
+    return it == g_fish_walls.end() ? kNone : it->second;
+}
+
 void TownMapInfoLoaded(const char *map_name, EDIT_MAP_INFO *info) {
     if (map_name == nullptr || info == nullptr) {
+        return;
+    }
+    if (std::string_view(map_name) == "s04") {
+        // FishingVillagers.NudgeMango: Mango stands on the boardwalk where the fishing sign goes,
+        // so he starts farther along it toward the shore (any villager placed there moves).
+        for (VILLAGER_INFO &v : info->villagers) {
+            const float dx = v.position[0] - 212.0f;
+            const float dz = v.position[2] + 61.0f;
+            if (v.name[0] != '\0' && dx * dx + dz * dz < 15.0f * 15.0f) {
+                Note(std::format("s04: villager {} moved from ({:.0f}, {:.0f}, {:.0f}) off the fishing sign", v.name, v.position[0], v.position[1],
+                                 v.position[2]));
+                v.position[0] = 255.0f;
+                v.position[1] = 11.0f;
+                v.position[2] = -55.0f;
+            }
+        }
         return;
     }
     if (std::string_view(map_name) == "e03") {
@@ -3894,6 +4021,8 @@ void TownSceneLoaded(const char *map_name, u_int *scene, int *size, std::size_t 
     if (!(cached.vanilla_size == vanilla_size && cached.vanilla_hash == hash)) {
         Bytes scn(bytes, bytes + vanilla_size);
         int   applied = 0;
+        // Dark Cloud Expanded: the fishing walls, from the vanilla scene.
+        g_fish_walls[std::string(map)] = FishWallsFor(map, scn, EditMapInfo);
         for (const PatchStep &step : town->steps) {
             try {
                 step.run(scn, EditMapInfo);

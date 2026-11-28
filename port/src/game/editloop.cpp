@@ -91,6 +91,7 @@
 #include "enhanced_town.hpp"
 #include "expanded_camera.hpp"
 #include "expanded_canal.hpp"
+#include "expanded_fishing_spots.hpp"
 #include "expanded_town_maps.hpp"
 
 namespace dc::game {
@@ -1130,6 +1131,8 @@ int EditInit(void * /*param*/) {
     expanded::TownAllyMapLoaded();
     expanded::CanalMapLoaded();
     expanded::TownCameraMapLoaded();
+    // Dark Cloud Expanded: the new fishing spots' trigger and sign.
+    expanded::FishingSpotsMapLoaded();
     sceVu0FVECTOR start_position = {0.0f, 0.0f, 0.0f, 1.0f};
     sceVu0FVECTOR start_rotation = {0.0f, 0.0f, 0.0f, 0.0f};
     sceVu0FVECTOR fade;
@@ -1308,6 +1311,8 @@ int EditLoop() {
 
     // Dark Cloud Expanded: the Queens canal tide and the East Harbor dock arrival after an evict.
     expanded::CanalStep();
+    // Dark Cloud Expanded: the new fishing spots.
+    expanded::FishingSpotsStep();
 
     // Pausing is a walking action: an event must not open the pause menu, which reads state only
     // valid outside an event, over itself.
@@ -2442,6 +2447,9 @@ void EditMainDraw() {
                 at2[1] = pEditGround->GetAlt(at2[0], at2[1], at2[2]);
                 pEditGround->DrawPartsCursor(NowSelectParts, at2, NowPartsCursorPos, NowSelectAngle, colour2, 2);
             }
+
+            // Dark Cloud Expanded: the new fishing spots' signs.
+            expanded::FishingSpotsDraw();
 
             if (FishingDrawCheck() != 0) {
                 FishingDrawFish();

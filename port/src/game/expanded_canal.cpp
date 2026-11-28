@@ -330,6 +330,10 @@ void EvictUpdate(float target) {
 
 } // namespace
 
+float CanalLevel() {
+    return std::isnan(g_canal.shown) ? TargetLevel() : g_canal.shown;
+}
+
 void CanalMapLoaded() {
     ResetQueens();
 }

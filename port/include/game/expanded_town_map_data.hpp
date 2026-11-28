@@ -68,4 +68,10 @@ extern const TriTable kBrownbooRockIwa01;
 extern const TriTable kBrownbooRockIwa02;
 extern const TriTable kBrownbooRockIwa03;
 
+/** The fishing collision Expanded adds to the fishing session's polygons
+ * (IsoPatch/Data/SceneCollisionData.cs): the Queens canal's authored fish containment walls and
+ * the bases of Yellow Drops' mid-water pillar. */
+extern const Table kQueensFishContainTris;
+extern const Table kYellowDropsPillarBaseTris;
+
 } // namespace dc::game::expanded::map_data

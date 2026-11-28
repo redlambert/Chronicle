@@ -1,4 +1,5 @@
 #include "clsmes.hpp"
+#include "expanded_fishing_spots.hpp"
 #include "expanded_text.hpp"
 #include "expanded_weapons.hpp"
 #include "mathconst.h"
@@ -1088,8 +1089,18 @@ short *ClsMes::GetTextLineDataTop(int line) {
         return text;
     }
 
+    short *text = FindMessage(this->buff, line);
+
+    // Dark Cloud Expanded: the new fishing spots' menu text, from Norune's files, where the town
+    // has none of its own.
+    if (text == nullptr) {
+        if (short *fishing = expanded::FishingSpotText(this, line)) {
+            return expanded::FixText(fishing);
+        }
+    }
+
     // Dark Cloud Expanded: spelling and spacing fixes to the game's own text.
-    return expanded::FixText(FindMessage(this->buff, line));
+    return expanded::FixText(text);
 }
 
 short *ClsMes::GetTextLineDataTop_system(int line) {

@@ -16,6 +16,9 @@ namespace dc::game::expanded {
 /** A town has just been set up: drops the canal's cached frames and water surface. */
 void CanalMapLoaded();
 
+/** The Queens canal's water level now: the level shown, or the time of day's before the first frame. */
+float CanalLevel();
+
 /** Once a frame from EditLoop: the Queens tide, the evict bookkeeping and the East Harbor dock arrival. */
 void CanalStep();
 

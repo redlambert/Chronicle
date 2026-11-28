@@ -42,6 +42,7 @@
 #include "enhanced_town.hpp"
 #include "effect.hpp"
 #include "expanded_canal.hpp"
+#include "expanded_fishing_spots.hpp"
 #include "fishing.hpp"
 #include "frame.hpp"
 #include "framevu1.hpp"
@@ -7996,21 +7997,23 @@ int _LOAD_FISHING_DATA(RS_STACKDATA *stack, int argument_count) {
     float water_near = GetStackFloat(stack++);
     FishingSetWaterLevel(water_near, GetStackFloat(stack));
 
-    CCPoly polygons[1024];
-    int    polygon_count = 0;
+    // Dark Cloud Expanded: the gather goes into a buffer of 16,384 polygons (retail's held 1,024 and
+    // stopped the game past it), and the new fishing spots drop or add their polygons.
+    CCPoly *polygons = expanded::FishingGatherBuffer();
+    int     capacity = expanded::FishingPolyCapacity();
+    int     polygon_count = 0;
 
     if (EdEventInfo.edit_ground != nullptr) {
         polygon_count = EdEventInfo.edit_ground->PickUpPoly(polygons, bounds, 0);
         std::println("poly_num = {}", polygon_count);
 
-        if (polygon_count > 1024) {
-            std::println("CPOLY OVER *****************");
-
-            while (true) {
-            }
+        if (polygon_count > capacity) {
+            std::println("CPOLY OVER ***************** {} of {}, cut", polygon_count, capacity);
+            polygon_count = capacity;
         }
     }
 
+    polygon_count = expanded::FishingSpotPolys(polygons, polygon_count, capacity);
     FishingSetCPoly(polygons, polygon_count);
     return 1;
 }
