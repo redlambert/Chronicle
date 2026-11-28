@@ -18,6 +18,7 @@
 #include "dataset.hpp"
 #include "ebattle.hpp"
 
+#include "expanded_camera.hpp"
 #include "expanded_fishing.hpp"
 #include "expanded_weapons.hpp"
 #include "edit.hpp"
@@ -1667,6 +1668,9 @@ void EdMoveChara() {
     int keep_distance = 1;
     int left_clear = 1;
     int right_clear = 1;
+    // Dark Cloud Expanded's town camera: vanilla's wall slide, rotation gating, snaps and height clamps
+    // are off, and expanded::TownCameraCollide owns the distance and height (ElfCameraPatches).
+    const bool expanded_camera = expanded::TownCameraOn();
 
     if (viewMode == 0 && interior == 0 && EdDebugMoveFlag < 2) {
         sceVu0FVECTOR last_hit;
@@ -1702,7 +1706,9 @@ void EdMoveChara() {
         sceVu0SubVector(behind, eye_pos, forward);
         sceVu0Normalize(direction, forward);
         WorkBuffer->used = 0;
-        auto *walls = reinterpret_cast<CCPoly *>(WorkBuffer->Alloc(0x7D0));
+        // Dark Cloud Expanded (TownCameraPolyBuffer): vanilla's 400-polygon buffer overflows in Brownboo
+        // (up to about 680), so the gather goes to one big enough for a whole town.
+        auto *walls = expanded_camera ? expanded::TownCameraPolys() : reinterpret_cast<CCPoly *>(WorkBuffer->Alloc(0x7D0));
         float span = DistVector(behind, look);
         box.max[0] = eye_pos[0] + span;
         box.min[0] = eye_pos[0] - span;
@@ -1713,14 +1719,15 @@ void EdMoveChara() {
 
         int wall_count = 0;
 
-        if (EdMoveCharaInfo.fishing != 0) {
+        // Dark Cloud Expanded: the fishing camera sees every camera wall, as walking does.
+        if (EdMoveCharaInfo.fishing != 0 && !expanded_camera) {
             wall_count = ground->PickUpCameraPoly(walls, box, 1);
         } else {
             wall_count = ground->PickUpCameraPoly(walls, box, 0xFFFF);
         }
 
         // A wall beside the eye turns the camera along it and stops it turning into it.
-        if (CheckCameraWidth(walls, wall_count, eye_pos, 10.0f, wall, 0) != 0) {
+        if (!expanded_camera && CheckCameraWidth(walls, wall_count, eye_pos, 10.0f, wall, 0) != 0) {
             sceVu0SubVector(to_eye, look, eye_pos);
             sceVu0SubVector(to_wall, look, wall);
             to_eye[1] = to_wall[1] = 0.0f;
@@ -1755,7 +1762,7 @@ void EdMoveChara() {
 
             if (sceVu0InnerProduct(left, normal) > 0.001f) {
                 left_distance = DistVector(origin, hit);
-            } else if (DistVector(origin, hit) < 5.0f) {
+            } else if (DistVector(origin, hit) < 5.0f && !expanded_camera) {
                 left_clear = 0;
             }
         }
@@ -1774,7 +1781,7 @@ void EdMoveChara() {
 
             if (sceVu0InnerProduct(right, normal) > 0.001f) {
                 right_distance = DistVector(origin, hit);
-            } else if (DistVector(origin, hit) < 5.0f) {
+            } else if (DistVector(origin, hit) < 5.0f && !expanded_camera) {
                 right_clear = 0;
             }
         }
@@ -1797,7 +1804,7 @@ void EdMoveChara() {
                 keep_distance = 0;
                 sceVu0CopyVector(facing, walls[hit_poly[last]].normal);
 
-                if (sceVu0InnerProduct(direction, facing) > 0.0f) {
+                if (sceVu0InnerProduct(direction, facing) > 0.0f && !expanded_camera) {
                     if (last + 1 < hits) {
                         float away = DistVector(eye_pos, hit_point[last + 1]);
 
@@ -1815,7 +1822,9 @@ void EdMoveChara() {
                 sceVu0CopyVector(facing_first, walls[hit_poly[0]].normal);
 
                 if (sceVu0InnerProduct(forward, facing_first) < 0.0f) {
-                    CameraAutoMove(camera, &walls[hit_poly[0]], hit_point[0], left_distance, right_distance);
+                    if (!expanded_camera) {
+                        CameraAutoMove(camera, &walls[hit_poly[0]], hit_point[0], left_distance, right_distance);
+                    }
                     keep_distance = 0;
                 }
             }
@@ -1824,7 +1833,13 @@ void EdMoveChara() {
         // The eye keeps its height above whatever floor is under it.
         sceVu0CopyVector(behind, eye_pos);
         behind[1] += 15.0f;
-        int floor_poly = CheckHitVertical(walls, wall_count, behind, -100.0f, hit, 0);
+        int floor_poly = -1;
+
+        if (expanded_camera) {
+            expanded::TownCameraCollide(camera, walls, wall_count, GetRXf(), GetRYf(), EdMoveCharaInfo.fishing != 0);
+        } else {
+            floor_poly = CheckHitVertical(walls, wall_count, behind, -100.0f, hit, 0);
+        }
 
         if (floor_poly >= 0) {
             sceVu0Normalize(floor_normal, walls[floor_poly].normal);
@@ -1837,7 +1852,7 @@ void EdMoveChara() {
 
         float half = 0.5f;
 
-        if ((camera->GetDistance() < camera_near_dist * half || camera->GetHeight() > 60.0f) && shallow == 0 && hits > 0) {
+        if (!expanded_camera && (camera->GetDistance() < camera_near_dist * half || camera->GetHeight() > 60.0f) && shallow == 0 && hits > 0) {
             camera->SetDistance(camera_near_dist);
             camera->SetHeight(10.0f);
             camera->SetAngleSoon(camera->GetAngle());
@@ -1856,7 +1871,9 @@ void EdMoveChara() {
         float rx = GetRXf();
         float ry = GetRYf();
 
-        if (EdDebugCameraFlag == 0) {
+        if (expanded_camera) {
+            // The controller's deadzoned stick offset replaces the accumulating one.
+        } else if (EdDebugCameraFlag == 0) {
             if (camera->GetHeight() < 30.0f) {
                 camera->AddHeight(-ry);
             }
@@ -1886,7 +1903,7 @@ void EdMoveChara() {
             camera->AddDistance(-(camera->GetDistance() - camera_far_dist) / 10.0f);
         }
 
-        if (camera->GetDistance() < camera_near_dist) {
+        if (camera->GetDistance() < camera_near_dist && !expanded_camera) {
             camera->AddDistance(-(camera->GetDistance() - camera_near_dist) / 10.0f);
         }
 
@@ -1931,12 +1948,12 @@ void EdMoveChara() {
             }
         }
 
-        if (keep_distance != 0) {
+        if (keep_distance != 0 && !expanded_camera) {
             camera->SetDistance(camera_near_dist);
         }
 
         if (EdDebugCameraFlag == 0) {
-            if (camera->GetHeight() > 60.0f) {
+            if (camera->GetHeight() > 60.0f && !expanded_camera) {
                 camera->SetHeight(60.0f);
             }
 
@@ -1946,7 +1963,9 @@ void EdMoveChara() {
                 lowest = 35.0f;
             }
 
-            if (camera->GetHeight() < lowest) {
+            // Expanded lets the height drop below 5 (the camera under a player walking uphill); its
+            // ground floor keeps the eye clear of the ground instead.
+            if (camera->GetHeight() < lowest && !expanded_camera) {
                 camera->SetHeight(lowest);
             }
 

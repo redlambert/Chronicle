@@ -89,6 +89,7 @@
 #include "weaponlevelup.hpp"
 #include "wind.hpp"
 #include "enhanced_town.hpp"
+#include "expanded_camera.hpp"
 #include "expanded_canal.hpp"
 #include "expanded_town_maps.hpp"
 
@@ -1128,6 +1129,7 @@ int EditInit(void * /*param*/) {
     // Dark Cloud Enhanced: a new map starts with Toan walking it.
     expanded::TownAllyMapLoaded();
     expanded::CanalMapLoaded();
+    expanded::TownCameraMapLoaded();
     sceVu0FVECTOR start_position = {0.0f, 0.0f, 0.0f, 1.0f};
     sceVu0FVECTOR start_rotation = {0.0f, 0.0f, 0.0f, 0.0f};
     sceVu0FVECTOR fade;
