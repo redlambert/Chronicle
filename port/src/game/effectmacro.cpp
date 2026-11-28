@@ -100,7 +100,9 @@ void EffectSmoke(CEffectGroup *group, float *position, float size, int period) {
     group->EnterEffect(&effect);
 }
 
-void EffectWaterSpray(CEffectGroup *group, float *position, float *extent, int period, int phase) {
+// bias (Dark Cloud Expanded's spray-bias shim) is added to the particle's starting velocity; the
+// Queens waterfall spray uses it to lower and aim the plume. Matataki's own passes none.
+void EffectWaterSpray(CEffectGroup *group, float *position, float *extent, int period, int phase, const float *bias) {
     CEffectParam effect;
 
     if ((effect_count + phase) % period != 0) {
@@ -133,6 +135,13 @@ void EffectWaterSpray(CEffectGroup *group, float *position, float *extent, int p
     effect.texel = CRect_i_(0, 0, 0x40, 0x40);
     effect.width = 10.0f;
     effect.height = 10.0f;
+
+    if (bias != nullptr) {
+        effect.velocity[0] += bias[0];
+        effect.velocity[1] += bias[1];
+        effect.velocity[2] += bias[2];
+    }
+
     group->EnterEffect(&effect);
 }
 

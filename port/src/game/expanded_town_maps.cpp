@@ -3581,6 +3581,189 @@ void QueensGroundAndCamera(Bytes &scn, const EDIT_MAP_INFO *info) {
     scn = QueensBakeStructures(scn, info);
 }
 
+// ── Queens: the canal's west-end cap (CanalWestEndCap.cs) ──────────────────────────────────────
+
+// The missing underside at y=50 over x -600 to -200, z -50 to 50, seen from the drained canal floor:
+// four 100-unit quads added to grid1__n (e03g05) as their own submesh, cloning the y=50 walkway
+// ledge's normal, texture coordinates and material, with v going 0, 0.5, 0 so it stays in [0, 1].
+// For this mesh the uv block (header word 6) holds the normals and the norm block (word 12) the
+// texture coordinates, so a record is [pos, normal, texcoord].
+Bytes AddCanalCap(const Bytes &scn) {
+    constexpr std::size_t kTocSize = 0xE0;
+    constexpr double      kCapXs[] = {-600.0, -500.0, -400.0, -300.0, -200.0};
+    constexpr double      kCapV[] = {0.0, 0.5, 0.0, 0.5, 0.0};
+    constexpr double      kCapY = 50.0, kCapZn = -50.0, kCapZs = 50.0;
+
+    const std::vector<DirEntry> dir = Directory(scn);
+    const DirEntry             &entry = Sub(dir, "e03g05");
+    const std::size_t           sub_off = entry.off, sub_size = entry.size;
+    Need(scn, sub_off, sub_size, "e03g05");
+    Bytes             sub(scn.begin() + static_cast<std::ptrdiff_t>(sub_off), scn.begin() + static_cast<std::ptrdiff_t>(sub_off + sub_size));
+    const std::size_t at = Find(sub, Z("grid1__n"));
+    if (at == kNone || at < 8) {
+        throw Mismatch("grid1__n not found in e03g05");
+    }
+    const std::size_t rec = at - 8;
+    const std::size_t mesh_off = U32(sub, rec + 0x28);
+    const std::size_t mds_base = FindLast(sub, std::string_view("MDS\0", 4), at);
+    if (mds_base == kNone) {
+        throw Mismatch("no MDS before grid1__n");
+    }
+    const std::size_t mdt_off = mds_base + mesh_off;
+    if (!IsTag(sub, mdt_off, 'M', 'D', 'T')) {
+        throw Mismatch("grid1__n mesh offset does not reach an MDT");
+    }
+    MdtMesh           m = ParseMdt(sub, mdt_off);
+    const std::size_t old_size = m.hdr[2];
+
+    // The ledge: the y=50 walkway top at x -700 to -600, its corners keyed by rounded x and z.
+    std::map<std::pair<double, double>, std::vector<int>> ledge;
+    int                                                   ledge_si = -1;
+    for (std::size_t si = 0; si < m.subs.size(); si++) {
+        const auto &sm = m.subs[si];
+        if (sm.prim != 3) {
+            continue;
+        }
+        for (std::size_t k = 0; k + 2 < sm.recs.size(); k += 3) {
+            bool ok = true;
+            for (std::size_t i = 0; i < 3 && ok; i++) {
+                const Vec4 &p = m.pos.at(static_cast<std::size_t>(sm.recs[k + i][0]));
+                ok = std::abs(p[1] - 50.0) < 0.5 && -701 <= p[0] && p[0] <= -599 && -51 <= p[2] && p[2] <= 51;
+            }
+            if (!ok) {
+                continue;
+            }
+            for (std::size_t i = 0; i < 3; i++) {
+                const Vec4 &p = m.pos[static_cast<std::size_t>(sm.recs[k + i][0])];
+                ledge[{ExactRound(p[0], 0), ExactRound(p[2], 0)}] = sm.recs[k + i];
+            }
+            ledge_si = static_cast<int>(si);
+        }
+    }
+    const std::pair<double, double> need[] = {
+        {-600.0, -50.0},
+        {-700.0, -50.0},
+        {-700.0, 50.0 },
+        {-600.0, 50.0 }
+    };
+    if (ledge_si < 0) {
+        throw Mismatch("ledge quad not found");
+    }
+    for (const auto &k : need) {
+        if (!ledge.contains(k)) {
+            throw Mismatch("ledge quad corners not resolved");
+        }
+    }
+    const int                                  up_normal = ledge[{-600.0, -50.0}][1];
+    std::map<std::pair<double, double>, int> tcs;
+    for (const auto &k : need) {
+        const int   ti = ledge[k][2];
+        const Vec4 &tc = m.norm.at(static_cast<std::size_t>(ti));
+        tcs[{ExactRound(tc[0], 2), ExactRound(tc[1], 2)}] = ti;
+    }
+    const std::pair<double, double> want_tc[] = {
+        {0.5, 0.0},
+        {0.0, 0.0},
+        {0.5, 0.5},
+        {0.0, 0.5}
+    };
+    for (const auto &w : want_tc) {
+        if (!tcs.contains(w)) {
+            throw Mismatch(std::format("texcoord ({}, {}) not on the ledge quad", w.first, w.second));
+        }
+    }
+    std::map<std::pair<double, double>, int> ledge_e = {
+        {{-600.0, -50.0}, ledge[{-600.0, -50.0}][0]},
+        {{-600.0, 50.0},  ledge[{-600.0, 50.0}][0] }
+    };
+    const double pos_w = m.pos[static_cast<std::size_t>(ledge_e[{-600.0, -50.0}])][3];
+    auto         pos_idx = [&](double x, double z) {
+        const std::pair<double, double> k = {ExactRound(x, 0), ExactRound(z, 0)};
+        if (auto it = ledge_e.find(k); it != ledge_e.end()) {
+            return it->second;
+        }
+        m.pos.push_back({x, kCapY, z, pos_w});
+        return static_cast<int>(m.pos.size() - 1);
+    };
+    auto make_rec = [&](double x, double z, double v) {
+        const double u = z < 0 ? 0.5 : 0.0;
+        return std::vector<int>{pos_idx(x, z), up_normal, tcs[{u, ExactRound(v, 2)}]};
+    };
+    if (m.Stride() != 3) {
+        throw Mismatch("grid1__n has vertex colours");
+    }
+    MdtMesh::Submesh cap;
+    cap.prim = 3;
+    cap.mat = m.subs[static_cast<std::size_t>(ledge_si)].mat;
+    for (int i = 0; i < 4; i++) {
+        const double x0 = kCapXs[i], x1 = kCapXs[i + 1], v0 = kCapV[i], v1 = kCapV[i + 1];
+        auto         a = make_rec(x0, kCapZn, v0);
+        auto         b = make_rec(x1, kCapZn, v1);
+        auto         c = make_rec(x1, kCapZs, v1);
+        auto         d = make_rec(x0, kCapZs, v0);
+        for (const auto *r : {&a, &b, &c, &a, &c, &d}) {
+            cap.recs.push_back(*r);
+        }
+    }
+    m.subs.push_back(std::move(cap));
+
+    // Every block padded to 16, as Expanded rebuilds it.
+    std::size_t dl = 16;
+    for (const auto &sm : m.subs) {
+        dl += 12 + sm.recs.size() * 3 * 4;
+    }
+    std::map<std::string, std::size_t> sizes = {
+        {"POS",  m.pos.size() * 16 },
+        {"DL",   dl                },
+        {"UV",   m.uv.size() * 16  },
+        {"NORM", m.norm.size() * 16},
+        {"COL",  0                 },
+        {"MAT",  m.materials.size() * 0x60}
+    };
+    for (const std::string &name : m.order) {
+        m.pads[name] = Bytes((16 - sizes[name] % 16) % 16, 0);
+    }
+    Bytes nb = BuildMdt(m);
+    Pad16(nb);
+    for (std::size_t idx : {4, 6, 10, 12, 14}) {
+        if (U32(nb, idx * 4) % 16 != 0) {
+            throw Mismatch("rebuilt MDT block misaligned");
+        }
+    }
+    if (nb.size() < old_size) {
+        throw Mismatch("cap edit shrank the MDT");
+    }
+    const std::size_t delta = nb.size() - old_size;
+
+    Bytes fresh(sub.begin(), sub.begin() + static_cast<std::ptrdiff_t>(mdt_off));
+    fresh.insert(fresh.end(), nb.begin(), nb.end());
+    fresh.insert(fresh.end(), sub.begin() + static_cast<std::ptrdiff_t>(mdt_off + old_size), sub.end());
+    const std::size_t cnt = U32(fresh, mds_base + 8), tbl = U32(fresh, mds_base + 12);
+    int               fixed_n = 0, toc_fixed = 0;
+    for (std::size_t i = 0; i < cnt; i++) {
+        const std::size_t  ro = mds_base + tbl + i * 0x70;
+        const std::int32_t mo = I32(fresh, ro + 0x28);
+        if (mo > static_cast<std::int32_t>(mesh_off)) {
+            PutU32(fresh, ro + 0x28, static_cast<std::uint32_t>(mo + static_cast<std::int32_t>(delta)));
+            fixed_n++;
+        }
+    }
+    for (std::size_t i = 8; i < kTocSize; i += 4) {
+        const std::uint32_t v = U32(fresh, i);
+        if (mdt_off + old_size <= v && v < sub_size) {
+            PutU32(fresh, i, static_cast<std::uint32_t>(v + delta));
+            toc_fixed++;
+        }
+    }
+    Note(std::format("e03: canal cap: +8 tris in grid1__n (MDT {:#x} -> {:#x}); {} mesh offsets, {} TOC offsets", old_size, nb.size(), fixed_n,
+                     toc_fixed));
+    return ReplaceSubInPlace(scn, "e03g05", fresh);
+}
+
+void QueensCanalCap(Bytes &scn, const EDIT_MAP_INFO *) {
+    scn = AddCanalCap(scn);
+}
+
 constexpr PatchStep kBrownbooSteps[] = {
     {"cleanup",     BrownbooCleanup   },
     {"camera hull", BrownbooCameraHull},
@@ -3592,10 +3775,12 @@ constexpr PatchStep kYellowDropsSteps[] = {
     {"west bank",   YellowDropsWestBank  },
 };
 
-// Expanded's order: the snake statue swap, then the ground and camera bake.
+// Expanded's order: the snake statue swap, then the ground and camera bake, then the canal cap
+// (after the bake, so the cap never enters the collision).
 constexpr PatchStep kQueensSteps[] = {
     {"snake statue",                QueensSnakeStatue    },
     {"ground and camera collision", QueensGroundAndCamera},
+    {"canal west-end cap",          QueensCanalCap       },
 };
 
 struct TownPatches {
@@ -3632,7 +3817,39 @@ bool g_where = false;
 } // namespace
 
 void TownMapInfoLoaded(const char *map_name, EDIT_MAP_INFO *info) {
-    if (map_name == nullptr || info == nullptr || std::string_view(map_name) != "s13") {
+    if (map_name == nullptr || info == nullptr) {
+        return;
+    }
+    if (std::string_view(map_name) == "e03") {
+        // TuneCanalWater: the canal's WATER_SURFACE grid from 48 x 16 to 64 x 14, the finest that
+        // doesn't stretch. Everything else in the block must be vanilla, and it must be the only one.
+        int found = 0;
+        for (EDIT_WATER_INFO &w : info->water_surfaces) {
+            if (w.grid_rows <= 0) {
+                break;
+            }
+            const bool vanilla = w.name[0] == '\0' && w.grid_rows == 48 && w.grid_columns == 16 && w.corner_a[0] == -320.0f &&
+                                 w.corner_a[2] == -70.0f && w.corner_b[0] == 320.0f && w.corner_b[2] == 70.0f && w.corner_c[1] == 31.0f &&
+                                 w.follow[0] == 1 && w.follow[1] == 0 && w.follow[2] == 0;
+            if (vanilla) {
+                found++;
+            }
+        }
+        if (found != 1) {
+            Note(std::format("e03: canal water tuning skipped: the vanilla canal WATER_SURFACE was found {} times (1 expected)", found));
+            return;
+        }
+        for (EDIT_WATER_INFO &w : info->water_surfaces) {
+            if (w.grid_rows == 48 && w.grid_columns == 16 && w.corner_c[1] == 31.0f && w.follow[0] == 1) {
+                w.grid_rows = 64;
+                w.grid_columns = 14;
+                break;
+            }
+        }
+        Note("e03: canal water grid 48 x 16 -> 64 x 14");
+        return;
+    }
+    if (std::string_view(map_name) != "s13") {
         return;
     }
     // RaiseYellowDropsWaterPlane: the town-wide water surface's corner rows, from 0 to 4.25.

@@ -21,7 +21,7 @@ void EffectSmoke(CEffectGroup *group, float *position, float size, int period);
 /**
  * Adds a spray of water to an effect group.
  */
-void EffectWaterSpray(CEffectGroup *group, float *position, float *extent, int period, int phase);
+void EffectWaterSpray(CEffectGroup *group, float *position, float *extent, int period, int phase, const float *bias = nullptr);
 
 /**
  * Adds a spreading ripple to an effect group.

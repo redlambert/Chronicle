@@ -89,6 +89,7 @@
 #include "weaponlevelup.hpp"
 #include "wind.hpp"
 #include "enhanced_town.hpp"
+#include "expanded_canal.hpp"
 #include "expanded_town_maps.hpp"
 
 namespace dc::game {
@@ -1126,6 +1127,7 @@ int EditInit(void * /*param*/) {
     EdLoadMainChara("chara/c01d.chr", "info.cfg", &CharaBuffer);
     // Dark Cloud Enhanced: a new map starts with Toan walking it.
     expanded::TownAllyMapLoaded();
+    expanded::CanalMapLoaded();
     sceVu0FVECTOR start_position = {0.0f, 0.0f, 0.0f, 1.0f};
     sceVu0FVECTOR start_rotation = {0.0f, 0.0f, 0.0f, 0.0f};
     sceVu0FVECTOR fade;
@@ -1301,6 +1303,9 @@ int EditLoop() {
 
     // Test hook (--where): R3 logs where you stand and the floor under you.
     expanded::TownWhereStep();
+
+    // Dark Cloud Expanded: the Queens canal tide and the East Harbor dock arrival after an evict.
+    expanded::CanalStep();
 
     // Pausing is a walking action: an event must not open the pause menu, which reads state only
     // valid outside an event, over itself.
@@ -2338,12 +2343,42 @@ bool EdDrawBeyondRetailReach(int *far_marks, const GameDrawTrace &draw_trace) {
 }
 
 /**
+ * Copies the frame into water_buff and draws the water surfaces' refraction over it.
+ */
+void EdDrawWaterRefraction() {
+    sceGsTex0 frame;
+    CRect_i_  screen;
+    sceGsTex0 water;
+    float     ref[4];
+    sceGsZbuf zbuf;
+
+    MGGetFBuffTex(&frame);
+    screen.x = 0;
+    screen.y = 0;
+    screen.width = 0x280;
+    screen.height = SCREEN_HALF_HEIGHT;
+    water = *reinterpret_cast<sceGsTex0 *>(&TexManager.GetTexture("water_buff", -1)->tex0);
+    MGMoveImage(&frame, screen, &water, 0, 0, 0);
+    MainCamera.GetRef(ref);
+    zbuf = mgZBuffer;
+    zbuf.bits.zmsk = 1;
+    MGSetGsZBUF(&zbuf);
+    pEditGround->DrawWaterSurface(NowCamera);
+    MGSetGsZBUF(&mgZBuffer);
+}
+
+/**
  * Draws the editor's world for one frame (retail's MainDraw).
  */
 void EditMainDraw() {
     const GameDrawTrace draw_trace;
     auto                far_marks = std::make_unique<int[]>(10);
     bool                far_drawn = false;
+    // Dark Cloud Expanded's Queens low-tide wading: the player is drawn before the water so the
+    // canal covers his lower half, and the refraction waits until after the characters so it
+    // captures him, as a dungeon healing spring draws.
+    const bool          canal_wading = EdDrawOffFlag == 0 && expanded::CanalWading();
+    bool                canal_refraction_due = false;
 
     if (EdDrawOffFlag == 0) {
         if (EdPauseFlag != 0 || GameMode == ED_MODE_RETURN_MENU_WALK || GameMode == ED_MODE_RETURN_MENU_GEORAMA) {
@@ -2412,6 +2447,9 @@ void EditMainDraw() {
             }
 
             const auto water_start = draw_trace.Start();
+            if (canal_wading) {
+                expanded::CanalDrawPlayerEarly();
+            }
             TexManager.ReloadTexture(Vif1Packet, 0x15);
             TexAnime.TexAnime(0x15);
             pEditGround->DrawWater(0x15);
@@ -2428,25 +2466,11 @@ void EditMainDraw() {
                 case ED_MODE_MENU_INIT:
                 case ED_MODE_GEORAMA_MENU_INIT:
                 case ED_MODE_RETURN_MENU_GEORAMA: {
-                    sceGsTex0 frame;
-                    CRect_i_  screen;
-                    sceGsTex0 water;
-                    float     ref[4];
-                    sceGsZbuf zbuf;
-
-                    MGGetFBuffTex(&frame);
-                    screen.x = 0;
-                    screen.y = 0;
-                    screen.width = 0x280;
-                    screen.height = SCREEN_HALF_HEIGHT;
-                    water = *reinterpret_cast<sceGsTex0 *>(&TexManager.GetTexture("water_buff", -1)->tex0);
-                    MGMoveImage(&frame, screen, &water, 0, 0, 0);
-                    MainCamera.GetRef(ref);
-                    zbuf = mgZBuffer;
-                    zbuf.bits.zmsk = 1;
-                    MGSetGsZBUF(&zbuf);
-                    pEditGround->DrawWaterSurface(NowCamera);
-                    MGSetGsZBUF(&mgZBuffer);
+                    if (canal_wading) {
+                        canal_refraction_due = true;
+                    } else {
+                        EdDrawWaterRefraction();
+                    }
                     break;
                 }
                 default:
@@ -2604,6 +2628,11 @@ void EditMainDraw() {
                 draw_trace.Finish(GameDrawPhase::CharacterLights, lights_start);
                 const auto draw_start = draw_trace.Start();
                 EdDrawCharacter(Chara, detail, 0xA, EdVillager, marks, shadow_on, event);
+                if (canal_refraction_due) {
+                    TexManager.ReloadTexture(Vif1Packet, 0x15);
+                    EdDrawWaterRefraction();
+                    canal_refraction_due = false;
+                }
                 draw_trace.Finish(GameDrawPhase::CharacterDraw, draw_start);
                 break;
             }
@@ -2698,6 +2727,9 @@ void EditMainDraw() {
                                 spray[0] += 20.0f;
                             }
                         }
+
+                        // Dark Cloud Expanded: the Queens waterfalls spray at low tide.
+                        expanded::CanalSpray(&EdEffectGroup);
                     }
                     /* fallthrough */
                 case ED_MODE_RETURN_MENU_WALK:

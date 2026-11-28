@@ -41,6 +41,7 @@
 #include "editpartsinfo.hpp"
 #include "enhanced_town.hpp"
 #include "effect.hpp"
+#include "expanded_canal.hpp"
 #include "fishing.hpp"
 #include "frame.hpp"
 #include "framevu1.hpp"
@@ -2479,6 +2480,8 @@ void EdFadeInOut() {
         if (fade_col[3] >= 128.0f) {
             fade_col[3] = 128.0f;
             fade_end = 1;
+            // Dark Cloud Expanded: a player caught in the draining Queens canal warps on this frame.
+            expanded::CanalFadeBlack();
         }
     }
 
