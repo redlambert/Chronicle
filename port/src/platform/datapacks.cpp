@@ -63,10 +63,21 @@ std::vector<std::shared_ptr<const vfs::Mount>> ReadConfig(const std::filesystem:
 void Load(const std::filesystem::path &data_root) {
     Clear();
     std::error_code error;
-    const auto      data = std::filesystem::weakly_canonical(data_root, error);
+    auto            data = std::filesystem::weakly_canonical(data_root, error);
+
+    // The Switch's SD card (sdmc:/) can't be canonicalised, so there the data folder is used as given.
     if (error) {
-        Diagnostic(data_root, "cannot establish the data location; packs disabled");
-        return;
+        error.clear();
+        data = data_root.lexically_normal();
+
+        if (!data.has_filename()) {
+            data = data.parent_path();
+        }
+
+        if (data.empty()) {
+            Diagnostic(data_root, "cannot establish the data location; packs disabled");
+            return;
+        }
     }
     const auto directory = data.parent_path() / "datapacks";
     const auto config = directory / "datapacks.json";
