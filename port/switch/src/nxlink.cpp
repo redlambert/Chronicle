@@ -1,16 +1,17 @@
 // The log on a console. Sent by `nxlink -s darkcloud.nro`, the game sends stdout and stderr back to
 // the computer that sent it and writes no log file. Started any other way, each line also goes to
-// the system log manager (the lm service), which Atmosphère can keep.
-// An NRO started from the Homebrew Menu also writes darkcloud.log
-// in its own directory, replaced at every start and capped in size; a worker thread writes it, since
-// one SD card write can take tens of milliseconds. An installed application writes no file and
-// removes one an earlier run left. libnx calls userAppInit and userAppExit
-// around main.
+// the system log manager (the lm service), which Atmosphère can keep, and to
+// sdmc:/switch/chronicle/darkcloud.log, replaced at every start and capped in size. That holds for
+// an NRO from the Homebrew Menu and for an installed forwarder alike; the path is absolute because
+// libnx calls userAppInit, and so opens the log, before it sets the working directory. A worker
+// thread writes the file, since one SD card write can take tens of milliseconds. libnx calls
+// userAppInit and userAppExit around main.
 
 #include <arpa/inet.h>
 #include <switch.h>
 #include <sys/iosupport.h>
 #include <sys/reent.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -30,7 +31,8 @@ namespace {
 int  g_socket = -1;
 bool g_sockets = false;
 
-constexpr const char *kLogFileName = "darkcloud.log";
+constexpr const char *kLogFolder = "sdmc:/switch/chronicle";
+constexpr const char *kLogFileName = "sdmc:/switch/chronicle/darkcloud.log";
 constexpr std::size_t kLogFileLimit = std::size_t{4} << 20;
 
 // lm's ILogService::OpenLogger and ILogger::Log, and the packet ILogger::Log takes: a 0x18-byte
@@ -275,6 +277,8 @@ const devoptab_t g_log_devoptab = {
 };
 
 void OpenLogFile() {
+    static_cast<void>(mkdir("sdmc:/switch", 0777));
+    static_cast<void>(mkdir(kLogFolder, 0777));
     g_log.file = std::fopen(kLogFileName, "w");
     if (g_log.file == nullptr) {
         return;
@@ -297,11 +301,7 @@ void OpenLog() {
     mutexInit(&g_log.mutex);
     condvarInit(&g_log.wake);
     OpenLogManager();
-    if (envIsNso()) {
-        static_cast<void>(std::remove(kLogFileName));
-    } else {
-        OpenLogFile();
-    }
+    OpenLogFile();
     devoptab_list[STD_OUT] = &g_log_devoptab;
     devoptab_list[STD_ERR] = &g_log_devoptab;
     std::setvbuf(stdout, nullptr, _IONBF, 0);
