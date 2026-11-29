@@ -1369,6 +1369,14 @@ void FishingSpotsMapLoaded() {
     }
 }
 
+void FishingSpotsTimeChanged() {
+    if (!Here()) {
+        return;
+    }
+    EnterTextures();
+    Log("time change: sign pictures back in");
+}
+
 void FishingSpotsStep() {
     if (!Here()) {
         return;

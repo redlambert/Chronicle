@@ -17,6 +17,7 @@
 #include <format>
 #include <iterator>
 #include <memory>
+#include <print>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -93,6 +94,7 @@
 #include "expanded_canal.hpp"
 #include "expanded_fishing_spots.hpp"
 #include "expanded_town_maps.hpp"
+#include "render/gs_state.hpp"
 
 namespace dc::game {
 
@@ -1297,6 +1299,82 @@ struct ED_GRD_DATA {
 
 } // namespace
 
+namespace {
+
+// Alec's quick time change, after Dark Chronicle's: in Norune, Matataki, Queens and Muska Lacka the
+// hour turning no longer runs the time-change event (0x84: the camera lift, the day text and the
+// fade to black while the villagers reload). The day text shows as it does in the other towns, the
+// player keeps walking, and at the next walking frame the villagers are swapped in one go under a
+// crossfade from the last frame shown, the way the sequel hides its lighting change
+// (CFadeInOut::CaptureScreen and CrossFade in ChronicleTwo's town loop). Lighting, windows and
+// timed objects already follow the clock every frame, so the villagers are all that needs loading.
+
+constexpr int kTimeFadeHoldTicks = 3;  // the old frame held whole first
+constexpr int kTimeFadeTicks = 12;     // then dissolved into the live game
+constexpr int kTimeFadeTotal = kTimeFadeHoldTicks + kTimeFadeTicks;
+
+int g_time_fade = 0; // ticks of crossfade left; 0 when none is drawn
+
+// Whether the quick change can run now; otherwise the town keeps the game's own event.
+bool QuickTimeChangeReady() {
+    return GameMode == ED_MODE_WALK && start_event_no <= 0 && start_system_event <= 0 &&
+           TexManager.GetTexture("frame_image", -1) != nullptr;
+}
+
+// Keeps the frame on screen, then loads the hour's villagers in its place.
+void QuickTimeChange() {
+    CTexture *frame = TexManager.GetTexture("frame_image", -1);
+
+    MGPortMovePreviousFrameImage(reinterpret_cast<sceGsTex0 *>(&frame->tex0));
+
+    for (int i = 0x36; i < 0x40; i++) {
+        TexManager.DeleteTextureBlock(i);
+    }
+
+    TexManager.CleanUpBuffer();
+    EdVillagerBuffer.used = 0;
+    EdSelectVillager(EdVillagerInfo, NowTime, EditMapInfo);
+    EdInitVilager(EdVillagerInfo, pEditGround, nullptr);
+    EdInitVilagerPosition(EdVillager, EdVillagerInfo, pEditGround, nullptr);
+
+    // The Queens tide jumps under the crossfade, and the fishing signs' pictures, which share the
+    // villagers' texture blocks, go back in.
+    expanded::CanalTimeChangeSwap();
+    expanded::FishingSpotsTimeChanged();
+
+    MGPortCutInterpolation();
+    g_time_fade = kTimeFadeTotal;
+    std::println("[TimeChange] quick time change on map {} at {:.2f}: villagers swapped under a crossfade", MapNo, NowTime);
+}
+
+// Draws the kept frame over the live one while the crossfade runs.
+void DrawTimeCrossfade() {
+    if (g_time_fade <= 0) {
+        return;
+    }
+
+    CTexture *kept = TexManager.GetTexture("frame_image", -1);
+
+    if (kept == nullptr) {
+        g_time_fade = 0;
+        return;
+    }
+
+    int alpha = 0x80;
+
+    if (g_time_fade < kTimeFadeTicks) {
+        alpha = 0x80 * g_time_fade / kTimeFadeTicks;
+    }
+
+    CTexture texture = *kept;
+    reinterpret_cast<sceGsTex0 *>(&texture.tex0)->bits.tcc = 0;
+    // Drawn as the menus draw it (FadeTexX): the copy lives on the GPU, so the block isn't reloaded.
+    set2DSprite(GetVif1Packet(), &texture, CRect_i_(0, 0, 0x280, SCREEN_HEIGHT), CRect_i_(0, 0, 0x280, SCREEN_HEIGHT),
+                static_cast<unsigned char>(alpha));
+}
+
+} // namespace
+
 /**
  * Runs one frame of the editor and reports what it is to do next.
  */
@@ -2110,8 +2188,21 @@ int EditLoop() {
         }
     }
 
-    if (change_time_event != 0 && move_count <= 0 && RunEvent(0x84, NowCamera) != 0) {
-        change_time_event = 0;
+    if (g_time_fade > 0) {
+        g_time_fade--;
+    }
+
+    // Alec's quick time change; a player caught in the Queens canal as the tide comes in still gets
+    // the game's own event, whose black fade carries the tide's warp to East Harbor.
+    if (change_time_event != 0 && move_count <= 0) {
+        if (expanded::CanalWantsTimeChangeEvent()) {
+            if (RunEvent(0x84, NowCamera) != 0) {
+                change_time_event = 0;
+            }
+        } else if (QuickTimeChangeReady()) {
+            QuickTimeChange();
+            change_time_event = 0;
+        }
     }
 
     static int event_next = 0;
@@ -3328,6 +3419,8 @@ void DrawDay() {
 
 // The pause sprite is skipped when an event left the texture block without "pause" loaded.
 void DrawSysGra() {
+    DrawTimeCrossfade();
+
     if (EdDebugParamDrawOff == 0) {
         TexManager.ReloadTexture(Vif1Packet, 20);
         EdDrawSysCursor(EditMapInfo->work.events.points, 256);
@@ -3574,7 +3667,10 @@ void MainEditMode() {
     if (clock_kept != 0 && time_flag != 0 && old_hour != new_hour && hour_set == 0) {
         if (MapNo < 4) {
             change_time_event = 1;
-        } else {
+        }
+
+        // Alec's quick time change: the day text shows in every town, as a toast over the walk.
+        if (MapNo >= 4 || !expanded::CanalWantsTimeChangeEvent()) {
             EdStartDrawDay();
         }
     }

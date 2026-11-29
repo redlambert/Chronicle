@@ -40,6 +40,9 @@ void FishingSpotsMapLoaded();
  */
 void FishingSpotsStep();
 
+/** The quick time change cleared the villagers' texture blocks: puts the signs' pictures back. */
+void FishingSpotsTimeChanged();
+
 /**
  * The fishing sign, drawn after the town's second ground pass.
  */

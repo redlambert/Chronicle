@@ -397,6 +397,21 @@ void CanalStep() {
     g_canal.wading = wading;
 }
 
+bool CanalWantsTimeChangeEvent() {
+    if (MapNo != kQueens) {
+        return false;
+    }
+    return PlayerInCanal() || g_canal.evict_arm > 0 || g_canal.evict_flag;
+}
+
+void CanalTimeChangeSwap() {
+    if (MapNo != kQueens) {
+        return;
+    }
+    g_canal.fresh = true;
+    Log("tide may jump under the quick time change's crossfade");
+}
+
 bool CanalWading() {
     return MapNo == kQueens && g_canal.wading && Chara != nullptr && (GameMode == ED_MODE_WALK || GameMode == ED_MODE_FISHING);
 }

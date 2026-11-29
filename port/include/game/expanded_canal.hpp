@@ -31,6 +31,13 @@ void CanalDrawPlayerEarly();
 /** EdFadeInOut reached full black on a fade out: fires the tide-evict warp if one is waiting. */
 void CanalFadeBlack();
 
+/** Whether the hour turning should still run the game's own time-change event: the player is in the
+ * Queens canal (or just was), so the tide's warp to East Harbor can fire on its black fade. */
+bool CanalWantsTimeChangeEvent();
+
+/** The quick time change has just swapped the villagers under its crossfade: the tide may jump now. */
+void CanalTimeChangeSwap();
+
 /** Spawns the Queens waterfall spray at low tide, next to Matataki's own. */
 void CanalSpray(CEffectGroup *group);
 
