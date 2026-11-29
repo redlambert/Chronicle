@@ -174,21 +174,63 @@ void OpenLogManager() {
     SendPacket(begin);
 }
 
+// Closes the log file and opens it again for appending. The SD card only keeps a file's new
+// length once the file is closed, so without this a game that hangs and is switched off leaves
+// darkcloud.log empty. Called without the mutex held, since it can take tens of milliseconds.
+void ReopenLogFile() {
+    if (g_log.file != nullptr) {
+        std::fclose(g_log.file);
+    }
+    g_log.file = std::fopen(kLogFileName, "a");
+}
+
 void WriteFile(void *) {
+    // How long the worker waits after the last write before closing the file, and the longest a
+    // steady stream of lines goes without one.
+    constexpr u64 kQuietNs = 250'000'000ULL;
+    constexpr u64 kLongestNs = 1'000'000'000ULL;
+
     std::vector<char> batch;
+    bool              unsaved = false;
+    u64               saved_tick = armGetSystemTick();
     mutexLock(&g_log.mutex);
     for (;;) {
         while (g_log.pending.empty() && !g_log.stopping) {
-            condvarWait(&g_log.wake, &g_log.mutex);
+            if (!unsaved) {
+                condvarWait(&g_log.wake, &g_log.mutex);
+                continue;
+            }
+
+            static_cast<void>(condvarWaitTimeout(&g_log.wake, &g_log.mutex, kQuietNs));
+
+            if (g_log.pending.empty() && !g_log.stopping) {
+                mutexUnlock(&g_log.mutex);
+                ReopenLogFile();
+                saved_tick = armGetSystemTick();
+                unsaved = false;
+                mutexLock(&g_log.mutex);
+            }
         }
         if (g_log.pending.empty()) {
             break;
         }
         batch.swap(g_log.pending);
         mutexUnlock(&g_log.mutex);
-        std::fwrite(batch.data(), 1, batch.size(), g_log.file);
-        std::fflush(g_log.file);
+
+        if (g_log.file != nullptr) {
+            std::fwrite(batch.data(), 1, batch.size(), g_log.file);
+            std::fflush(g_log.file);
+            unsaved = true;
+        }
+
         batch.clear();
+
+        if (unsaved && armTicksToNs(armGetSystemTick() - saved_tick) >= kLongestNs) {
+            ReopenLogFile();
+            saved_tick = armGetSystemTick();
+            unsaved = false;
+        }
+
         mutexLock(&g_log.mutex);
     }
     mutexUnlock(&g_log.mutex);
@@ -281,7 +323,11 @@ void CloseLog() {
     if (writer) {
         threadWaitForExit(&g_log.writer);
         threadClose(&g_log.writer);
-        std::fclose(g_log.file);
+
+        if (g_log.file != nullptr) {
+            std::fclose(g_log.file);
+        }
+
         g_log.file = nullptr;
     }
 }
