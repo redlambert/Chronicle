@@ -1276,6 +1276,30 @@ void MonsterNameMake(int mes_no) {
     }
 }
 
+void MonsterNameMake(int mes_no, bool miniboss) {
+    if (CharaNameMes == nullptr) {
+        return;
+    }
+
+    // A miniboss's name tag is magenta; every other tag keeps the gold the name style gives it.
+    // The colour is baked into the text as it's made, so a change of colour remakes the tag.
+    static bool last_miniboss = false;
+    const int   clut = miniboss ? Color2Clut(FONT_COLOR_MAGENTA) & 0xFF : Color2Clut(FONT_COLOR_GOLD) & 0xFF;
+
+    if (miniboss != last_miniboss) {
+        CharaNameMes->mes_made = -1;
+        last_miniboss = miniboss;
+    }
+
+    const int saved_default = CharaNameMes->clut_default;
+    const int saved_now = CharaNameMes->clut_now;
+    CharaNameMes->clut_default = clut;
+    CharaNameMes->clut_now = clut;
+    MonsterNameMake(mes_no);
+    CharaNameMes->clut_default = saved_default;
+    CharaNameMes->clut_now = saved_now;
+}
+
 void MonsterNamePosSet(int x, int y) {
     if (CharaNameMes != nullptr) {
         int columns = CharaNameMes->text_columns;

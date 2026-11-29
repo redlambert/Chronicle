@@ -5817,7 +5817,7 @@ int SetNearLockOnTarget(int from, int nearest_only) {
 
         if (lockOnTargetNo != target) {
             DngMes2.mes_made = -1;
-            MonsterNameMake(NowMonstorUnit->monster[target].name_no);
+            MonsterNameMake(NowMonstorUnit->monster[target].name_no, expanded::IsMiniboss(target));
         }
     }
 
@@ -5900,7 +5900,7 @@ void setTargetCursor(int on) {
         target[3] = 1.0f;
 
         if (MGRotTransPers(screen, target, 0) != 0) {
-            MonsterNameMake(NowMonstorUnit->monster[lockOnTargetNo].name_no);
+            MonsterNameMake(NowMonstorUnit->monster[lockOnTargetNo].name_no, expanded::IsMiniboss(lockOnTargetNo));
             MonsterNamePosSet((screen[0] - 0x6C00) >> 4, (screen[1] - GS_Y_OFFSET) >> 4);
             EnemyLifeGage.x = (screen[0] - 0x6C00) >> 4;
             EnemyLifeGage.y = ((screen[1] - GS_Y_OFFSET) >> 4) + 42;

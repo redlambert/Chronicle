@@ -253,6 +253,11 @@ void MonsterNameInit(ClsMes *mes, short *message_buffer, unsigned char *texture_
 void MonsterNameMake(int mes_no);
 
 /**
+ * Builds the monster name message window, magenta for a miniboss and gold otherwise.
+ */
+void MonsterNameMake(int mes_no, bool miniboss);
+
+/**
  * Sets the screen position of the monster name message window.
  */
 void MonsterNamePosSet(int x, int y);
