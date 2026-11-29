@@ -50,6 +50,11 @@ jobs:
       - name: Build the Switch NRO
         run: ./build.sh switch
 
+      # The data packs (Enhanced's weapon tables and prices) ship beside the NRO; on the Switch they go in
+      # sdmc:/switch/chronicle/datapacks/, next to the data folder.
+      - name: Add the data packs
+        run: cp -r port/datapacks port/build/switch/datapacks
+
       - name: Upload the Switch build
         uses: actions/upload-artifact@v7
         with:
@@ -58,6 +63,7 @@ jobs:
             port/build/switch/darkcloud.nro
             port/build/switch/lang/**
             port/build/switch/glyphs/**
+            port/build/switch/datapacks/**
           if-no-files-found: error
 
       # The registry refuses the push until the chronicle-switch package grants this repository write access
