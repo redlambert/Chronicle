@@ -33,7 +33,8 @@ bool g_sockets = false;
 
 constexpr const char *kLogFolder = "sdmc:/switch/chronicle";
 constexpr const char *kLogFileName = "sdmc:/switch/chronicle/darkcloud.log";
-constexpr std::size_t kLogFileLimit = std::size_t{4} << 20;
+// 32 MB, so a run that prints a lot still has room for the lines just before a hang.
+constexpr std::size_t kLogFileLimit = std::size_t{32} << 20;
 
 // lm's ILogService::OpenLogger and ILogger::Log, and the packet ILogger::Log takes: a 0x18-byte
 // header followed by chunks, each a ULEB128 key, a ULEB128 size and the data. A message may span
@@ -283,8 +284,18 @@ void OpenLogFile() {
     if (g_log.file == nullptr) {
         return;
     }
-    constexpr int kLowestPriority = 0x3F;
-    if (R_FAILED(threadCreate(&g_log.writer, WriteFile, nullptr, nullptr, 0x4000, kLowestPriority, -2))) {
+    // The writer runs on core 2, away from the game thread (core 0) and the render thread (core 1),
+    // at normal priority, so a game thread stuck in a loop can't starve it and the last lines before
+    // a hang still reach the card. If core 2 isn't ours, it shares the default core as before.
+    constexpr int kWriterPriority = 0x2C;
+    constexpr int kWriterCore = 2;
+    Result        created = threadCreate(&g_log.writer, WriteFile, nullptr, nullptr, 0x4000, kWriterPriority, kWriterCore);
+
+    if (R_FAILED(created)) {
+        created = threadCreate(&g_log.writer, WriteFile, nullptr, nullptr, 0x4000, kWriterPriority, -2);
+    }
+
+    if (R_FAILED(created)) {
         std::fclose(g_log.file);
         g_log.file = nullptr;
         return;
