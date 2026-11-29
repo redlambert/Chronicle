@@ -1,9 +1,10 @@
 // The log on a console. Sent by `nxlink -s darkcloud.nro`, the game sends stdout and stderr back to
 // the computer that sent it and writes no log file. Started any other way, each line also goes to
-// the system log manager (the lm service), which Atmosphère can keep, and to
-// sdmc:/switch/chronicle/darkcloud.log, replaced at every start and capped in size. That holds for
-// an NRO from the Homebrew Menu and for an installed forwarder alike; the path is absolute because
-// libnx calls userAppInit, and so opens the log, before it sets the working directory. A worker
+// the system log manager (the lm service), which Atmosphère can keep, and to a new file in
+// sdmc:/switch/chronicle/save/logs/ for every start (darkcloud_<date>_<time>.log), capped in size.
+// That holds for an NRO from the Homebrew Menu and for an installed forwarder alike; the path is
+// absolute because libnx calls userAppInit, and so opens the log, before it sets the working
+// directory. A worker
 // thread writes the file, since one SD card write can take tens of milliseconds. libnx calls
 // userAppInit and userAppExit around main.
 
@@ -31,8 +32,19 @@ namespace {
 int  g_socket = -1;
 bool g_sockets = false;
 
-constexpr const char *kLogFolder = "sdmc:/switch/chronicle";
-constexpr const char *kLogFileName = "sdmc:/switch/chronicle/darkcloud.log";
+// The logs folder inside the save folder, beside events.txt and town.txt. Written out in full
+// because the log opens before libnx sets the working folder and before the save folder is known.
+constexpr const char *kLogFolders[] = {
+    "sdmc:/switch",
+    "sdmc:/switch/chronicle",
+    "sdmc:/switch/chronicle/save",
+    "sdmc:/switch/chronicle/save/logs",
+};
+constexpr const char *kLogFolder = "sdmc:/switch/chronicle/save/logs";
+
+// This run's log file, named when it opens: darkcloud_2026-11-28_22-38-05.log from the Switch's
+// clock, or darkcloud_run_1.log, _2 and so on if the clock can't be read.
+char g_log_path[160] = {};
 // 32 MB, so a run that prints a lot still has room for the lines just before a hang.
 constexpr std::size_t kLogFileLimit = std::size_t{32} << 20;
 
@@ -184,7 +196,7 @@ void ReopenLogFile() {
     if (g_log.file != nullptr) {
         std::fclose(g_log.file);
     }
-    g_log.file = std::fopen(kLogFileName, "a");
+    g_log.file = std::fopen(g_log_path, "a");
 }
 
 void WriteFile(void *) {
@@ -248,7 +260,7 @@ void QueueFile(const char *data, std::size_t size) {
     g_log.pending.insert(g_log.pending.end(), data, data + taken);
     g_log.accepted += taken;
     if (g_log.accepted >= kLogFileLimit) {
-        constexpr std::string_view kStopped = "\nlog: darkcloud.log reached its size limit; later lines go to lm only\n";
+        constexpr std::string_view kStopped = "\nlog: this file reached its 32 MB limit; later lines go to lm only\n";
         g_log.pending.insert(g_log.pending.end(), kStopped.begin(), kStopped.end());
     }
     condvarWakeOne(&g_log.wake);
@@ -277,10 +289,50 @@ const devoptab_t g_log_devoptab = {
     .write_r = WriteLog,
 };
 
+// Picks this run's log file name. Every start gets its own file, so earlier runs are kept.
+void NameLogFile() {
+    TimeCalendarTime time = {};
+    bool             have_time = false;
+
+    if (R_SUCCEEDED(timeInitialize())) {
+        u64 seconds = 0;
+
+        if (R_SUCCEEDED(timeGetCurrentTime(TimeType_LocalSystemClock, &seconds))) {
+            TimeCalendarAdditionalInfo info = {};
+            have_time = R_SUCCEEDED(timeToCalendarTimeWithMyRule(seconds, &time, &info));
+        }
+    }
+
+    if (have_time) {
+        std::snprintf(g_log_path, sizeof(g_log_path), "%s/darkcloud_%04d-%02d-%02d_%02d-%02d-%02d.log", kLogFolder,
+                      time.year, time.month, time.day, time.hour, time.minute, time.second);
+
+        struct stat existing = {};
+
+        if (stat(g_log_path, &existing) != 0) {
+            return;
+        }
+    }
+
+    // No clock, or a file of that name already there: the first free run number.
+    for (int run = 1; run < 100000; ++run) {
+        std::snprintf(g_log_path, sizeof(g_log_path), "%s/darkcloud_run_%d.log", kLogFolder, run);
+
+        struct stat existing = {};
+
+        if (stat(g_log_path, &existing) != 0) {
+            return;
+        }
+    }
+}
+
 void OpenLogFile() {
-    static_cast<void>(mkdir("sdmc:/switch", 0777));
-    static_cast<void>(mkdir(kLogFolder, 0777));
-    g_log.file = std::fopen(kLogFileName, "w");
+    for (const char *folder : kLogFolders) {
+        static_cast<void>(mkdir(folder, 0777));
+    }
+
+    NameLogFile();
+    g_log.file = std::fopen(g_log_path, "w");
     if (g_log.file == nullptr) {
         return;
     }
