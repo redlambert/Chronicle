@@ -270,6 +270,31 @@ TEST_F(QuestFramework, ChoicesShowForTheirNpcWhileTheirConditionHolds) {
     EXPECT_EQ(quest::FindProgress("errand")->vars.at("asked"), 1);
 }
 
+TEST_F(QuestFramework, AQuestCanWaitForTheNpcsFirstTalk) {
+    quest::Register(quest::Builder("greeted")
+                        .Stages({"open"})
+                        .AfterFirstTalk()
+                        .Option(quest::NpcMatch{.map_no = 0, .npc_id = 7}, nullptr, {"quest.greeted", "Any quests for me?"},
+                                [](quest::Scene &scene) { scene.Close(); })
+                        .Build());
+    std::vector<dialog::ChoiceItem> out;
+
+    // Unheard: no line, so the villager's own words play.
+    quest::CollectOptions(Npc(0, 7), out);
+    EXPECT_TRUE(out.empty());
+
+    quest::NoteTalkHeard(Npc(0, 7));
+    quest::CollectOptions(Npc(0, 7), out);
+    ASSERT_EQ(out.size(), 1u);
+
+    // Heard villagers are kept with the save; a new game forgets them.
+    ASSERT_TRUE(quest::LoadJson(quest::SaveJson()));
+    EXPECT_TRUE(quest::TalkHeard(Npc(0, 7)));
+    EXPECT_FALSE(quest::TalkHeard(Npc(0, 8)));
+    quest::ResetProgress();
+    EXPECT_FALSE(quest::TalkHeard(Npc(0, 7)));
+}
+
 TEST_F(QuestFramework, ProgressRoundTripsAndKeepsQuestsItDoesNotKnow) {
     quest::Register(Errand());
     game.items[ITEM_BREAD] = 1;

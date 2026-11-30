@@ -14,6 +14,7 @@
 #include "gamepad.hpp"
 #include "localize/localize.hpp"
 #include "menu_draw.hpp"
+#include "quest/framework.hpp"
 #include "platform/input.hpp"
 #include "text/gametext.hpp"
 #include "ui/menu_pointer.hpp"
@@ -50,6 +51,9 @@ std::string g_message_file_key;
 // the villager also has choices to offer, and the villager it is for.
 const char *g_ally_line = nullptr;
 NpcContext  g_ally_ctx;
+
+// The villager the conversation open is with, for the quests' first-talk rule.
+NpcContext g_open_ctx;
 
 // Opens a conversation of only the ally's line, in the villager's window.
 void OpenAllyLine(const NpcContext &ctx, const char *line) {
@@ -237,6 +241,7 @@ bool DialogNpcOpen(int map_no, int character_info_id, int mes_no, const char *mo
     ctx.model = model != nullptr ? model : "";
     ctx.bubble = BubbleKind::SpeechTail;
     ctx.host_plays_original = true;
+    g_open_ctx = ctx;
 
     // Dark Cloud Enhanced: an ally walking the town hears the villager's line for them, in place of
     // the villager's own words; choices the villager offers stay, with the line behind "Talk".
@@ -247,13 +252,16 @@ bool DialogNpcOpen(int map_no, int character_info_id, int mes_no, const char *mo
         QueryOptionProviders(ctx, choices);
         if (choices.empty()) {
             const char *line = std::exchange(g_ally_line, nullptr);
+            dc::quest::NoteTalkHeard(ctx);
             OpenAllyLine(ctx, line);
             return true;
         }
     }
 
     if (!TryInterceptOpen(ctx, {})) {
+        // Nothing to choose: the villager's own words play, and quests waiting for them can offer.
         g_ally_line = nullptr;
+        dc::quest::NoteTalkHeard(ctx);
         return false;
     }
     g_window.retail_buff = EditMes1.buff;
@@ -288,6 +296,11 @@ DialogNpcState DialogNpcStep() {
     HideWindow();
     const SessionEnd end = TakeSessionEnd();
     const char      *ally_line = std::exchange(g_ally_line, nullptr);
+
+    // "Talk": the villager's own words (or the ally's line for them) are heard.
+    if (end == SessionEnd::PlayOriginal) {
+        dc::quest::NoteTalkHeard(g_open_ctx);
+    }
 
     // Dark Cloud Enhanced: "Talk" gives the ally's line rather than the villager's own.
     if (end == SessionEnd::PlayOriginal && ally_line != nullptr) {

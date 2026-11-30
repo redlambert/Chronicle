@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdlib>
 #include <format>
+#include <print>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,9 +34,15 @@
 //   Mayor            Clear a Demon Shaft back floor with one ally: a stat item, until all are maxed
 //   Mint             Dark Cloud Expanded: catch all 17 kinds of fish: the Saving Book
 //
-// Dark Cloud Expanded's quest talk menus: while a hunt, a fishing quest, a rumour or the Mayor's
-// bonus quests are on offer, the villager's "Talk" starts it and the menu has no line for it;
-// while one is under way the menu gains "About the quest." instead.
+// The quest rules every quest here follows (PORT_CHECKLIST.md, "Quests and dialogue"):
+//   1. Nothing shows until the player has heard the villager's own words once (Builder::
+//      AfterFirstTalk), so a rescued villager's first conversation is never lost to a quest.
+//   2. "Talk" is always the villager's own words (or the ally's line for them).
+//   3. A quest on offer adds "Any quests for me?"; one under way, "About the quest.".
+//   4. A quest's line shows only once it unlocks (the fishing quests need the Fishing Rod), except
+//      where the mod has a "not yet" line of its own (Yellow Drops' Boss, the Demon Shaft's tower,
+//      the Mayor before the collection).
+//   5. A one-time quest's line goes once it is finished; repeatable ones always have one.
 
 namespace dc::quest {
 
@@ -111,8 +118,9 @@ constexpr std::array<std::string_view, 7> kDungeonNames = {"Divine Beast Cave", 
 
 constexpr Text kNoRoom = {"quest.enhanced.no_room", "Your bag is full. Make some room and come back for your reward."};
 constexpr Text kAboutQuest = {"quest.expanded.about", "About the quest."};
+constexpr Text kAskQuest = {"quest.expanded.ask", "Any quests for me?"};
 
-// Dark Cloud Expanded's quest talk menus: on offer, "Talk" starts the quest.
+// On offer: the menu gains "Any quests for me?".
 Condition OnOffer(std::initializer_list<std::string_view> stages) {
     return AtStages(stages);
 }
@@ -120,6 +128,14 @@ Condition OnOffer(std::initializer_list<std::string_view> stages) {
 // Under way: the menu gains "About the quest.".
 Condition UnderWay(std::initializer_list<std::string_view> stages) {
     return AtStages(stages);
+}
+
+// Logs which line a quest's choice was, for the playthrough.
+SceneFn Logged(std::string_view id, SceneFn talk) {
+    return [id = std::string(id), talk = std::move(talk)](Scene &scene) {
+        std::println("[Quests] {} at stage {}", id, scene.Stage());
+        talk(scene);
+    };
 }
 
 // ── Monster hunts ────────────────────────────────────────────────────────────────────────────
@@ -171,7 +187,6 @@ constexpr std::array<Hunter, 4> kHunters = {{
     {"enhanced_hunt_bonka", "Chief Bonka", kMuska, "48", kBonkaIntro},
 }};
 
-constexpr Text kHuntLabel = {"quest.enhanced.hunt.label", "Monster Slaying quests"};
 constexpr Text kHuntGiven = {"quest.enhanced.hunt.given", "Your quest is to defeat at least %1 %2 in the %3. Good luck!"};
 constexpr Text kHuntGoing = {"quest.enhanced.hunt.going",
                              "You're still on the quest to defeat %1 in the %2, just %3 left!"};
@@ -252,11 +267,12 @@ void TalkHunt(Scene &scene, const Hunter &hunter) {
 
 Definition HuntQuest(const Hunter &hunter) {
     const NpcMatch npc = Villager(hunter.map_no, hunter.model_code);
-    const SceneFn  talk = [&hunter](Scene &scene) { TalkHunt(scene, hunter); };
+    const SceneFn  talk = Logged(hunter.id, [&hunter](Scene &scene) { TalkHunt(scene, hunter); });
 
     return Builder(std::string(hunter.id))
         .Stages({"new", "idle", "active", "done"})
-        .TalkOption(npc, OnOffer({"new", "idle"}), talk)
+        .AfterFirstTalk()
+        .Option(npc, OnOffer({"new", "idle"}), kAskQuest, talk)
         .Option(npc, UnderWay({"active", "done"}), kAboutQuest, talk)
         .Build();
 }
@@ -309,7 +325,6 @@ constexpr std::array<Angler, 4> kAnglers = {{
     {"enhanced_fish_devia", kMuska, "53", kDeviaIntro},
 }};
 
-constexpr Text kFishLabel = {"quest.enhanced.fish.label", "Fishing quests"};
 constexpr Text kFishCatch = {"quest.enhanced.fish.catch", "Your quest is to catch %1 %2 %3. Good luck!"};
 constexpr Text kFishSize = {"quest.enhanced.fish.size",
                             "Your quest is to catch any fish of a size from %1 cm to %2 cm %3. Good luck!"};
@@ -524,11 +539,14 @@ void TalkFishing(Scene &scene, const Angler &angler) {
 
 Definition FishingQuest(const Angler &angler) {
     const NpcMatch npc = Villager(angler.town, angler.model_code);
-    const SceneFn  talk = [&angler](Scene &scene) { TalkFishing(scene, angler); };
+    const SceneFn  talk = Logged(angler.id, [&angler](Scene &scene) { TalkFishing(scene, angler); });
+    // New fishing quests wait for the Fishing Rod; one already under way stays on the menu.
+    const Condition has_rod = [](const Context &ctx) { return ctx.Game().HasItemAnywhere(ITEM_FISHING_ROD); };
 
     return Builder(std::string(angler.id))
         .Stages({"new", "idle", "active", "done"})
-        .TalkOption(npc, OnOffer({"new", "idle"}), talk)
+        .AfterFirstTalk()
+        .Option(npc, All({OnOffer({"new", "idle"}), has_rod}), kAskQuest, talk)
         .Option(npc, UnderWay({"active", "done"}), kAboutQuest, talk)
         .Build();
 }
@@ -546,7 +564,6 @@ struct Rumour {
     Text             waiting;
 };
 
-constexpr Text kRumourLabel = {"quest.enhanced.rumour.label", "Heard any rumours?"};
 
 const std::vector<Rumour> &Rumours() {
     static const std::vector<Rumour> rumours = {
@@ -625,18 +642,21 @@ void TalkRumour(Scene &scene, const Rumour &rumour) {
         scene.Say(rumour.tell);
         scene.SetStage("told");
     } else if (scene.Game().HasItemAnywhere(rumour.item)) {
+        // Found: they say so once, and the rumour's line goes.
         scene.Say(rumour.found);
+        scene.SetStage("found");
     } else {
         scene.Say(rumour.waiting);
     }
 }
 
 Definition RumourQuest(const Rumour &rumour) {
-    const SceneFn talk = [&rumour](Scene &scene) { TalkRumour(scene, rumour); };
+    const SceneFn talk = Logged(rumour.id, [&rumour](Scene &scene) { TalkRumour(scene, rumour); });
 
     return Builder(std::string(rumour.id))
-        .Stages({"new", "told"})
-        .TalkOption(rumour.npc, OnOffer({"new"}), talk)
+        .Stages({"new", "told", "found"})
+        .AfterFirstTalk()
+        .Option(rumour.npc, OnOffer({"new"}), kAskQuest, talk)
         .Option(rumour.npc, UnderWay({"told"}), kAboutQuest, talk)
         .Build();
 }
@@ -645,8 +665,6 @@ Definition RumourQuest(const Rumour &rumour) {
 
 constexpr int kFullParty = 6;
 
-constexpr Text kChallengeLabel = {"quest.enhanced.samba.label", "Your challenge"};
-constexpr Text kPuzzleLabel = {"quest.enhanced.puzzle.label", "Your puzzle"};
 constexpr Text kNoBoss = {"quest.enhanced.yellow_drops.no_boss",
                           "Have you seen our Boss anywhere?{page}"
                           "Go search for him first. Come back to me if you find him."};
@@ -752,7 +770,6 @@ constexpr std::array<int, 57> kCollectionItems = {132, 133, 134, 135, 145, 146, 
 constexpr std::array<int, 15> kCollectionWeapons = {280, 295, 296, 297, 298, 312, 313, 324, 329, 341, 345, 356, 357, 372, 373};
 constexpr std::array<int, 8>  kCollectionSecrets = {171, 172, 173, 191, 233, 234, 241, 243};
 
-constexpr Text kPickleLabel = {"quest.enhanced.pickle.label", "My collection"};
 constexpr Text kPickleIntro = {"quest.enhanced.pickle.intro",
                                "Hey there, wanderer! Would you like to know your collection progress? Whenever you talk "
                                "to me, I'll check your obtained items and weapons.{page}"
@@ -816,7 +833,6 @@ constexpr int   kBonusLife = 250;
 constexpr int   kBonusDefense = 99;
 constexpr float kBonusWater = 120.0f;
 
-constexpr Text kMayorLabel = {"quest.enhanced.mayor.label", "Any quests for me?"};
 constexpr Text kMayorEarly = {"quest.enhanced.mayor.early",
                               "I might have some quests for you later.{page}"
                               "But for now, come back when you're more experienced."};
@@ -1537,41 +1553,60 @@ void RegisterEnhancedQuests() {
         Register(RumourQuest(rumour));
     }
 
+    const SceneFn samba = Logged(kSambaId, TalkSamba);
     Register(Builder(std::string(kSambaId))
                  .Stages({"new", "active", "cleared", "done"})
-                 .Option(VillagerNo(kYellowDrops, 1), Always(), kChallengeLabel, TalkSamba)
+                 .AfterFirstTalk()
+                 .Option(VillagerNo(kYellowDrops, 1), OnOffer({"new"}), kAskQuest, samba)
+                 .Option(VillagerNo(kYellowDrops, 1), UnderWay({"active", "cleared"}), kAboutQuest, samba)
                  .Build());
+    const SceneFn puzzle = Logged("enhanced_puzzle", TalkPuzzle);
     Register(Builder("enhanced_puzzle")
                  .Stages({"new", "asked", "done"})
-                 .Option(VillagerNo(kYellowDrops, 0), Always(), kPuzzleLabel, TalkPuzzle)
+                 .AfterFirstTalk()
+                 .Option(VillagerNo(kYellowDrops, 0), OnOffer({"new"}), kAskQuest, puzzle)
+                 .Option(VillagerNo(kYellowDrops, 0), UnderWay({"asked"}), kAboutQuest, puzzle)
                  .Build());
+    // Pickle counts the collection every time, so his line never goes.
+    const SceneFn pickle = Logged("enhanced_pickle", TalkPickle);
     Register(Builder("enhanced_pickle")
                  .Stages({"new", "open"})
-                 .Option(VillagerNo(kBrownboo, 9), Always(), kPickleLabel, TalkPickle)
+                 .AfterFirstTalk()
+                 .Option(VillagerNo(kBrownboo, 9), OnOffer({"new"}), kAskQuest, pickle)
+                 .Option(VillagerNo(kBrownboo, 9), UnderWay({"open"}), kAboutQuest, pickle)
                  .Build());
-    // Locked, the Mayor keeps his own words behind "Talk" (they hand out Norune's supplies), and his
-    // quests' line with them; once open, his quest starts from "Talk".
+    // The Mayor's own words stay behind "Talk" (they hand out Norune's supplies). Locked, his line
+    // gives his "not yet" words.
+    const SceneFn mayor = Logged(kMayorId, TalkMayor);
     Register(Builder(std::string(kMayorId))
                  .Stages({"locked", "open", "active", "cleared", "finished"})
-                 .Option(NoruneMayor(), AtStage("locked"), kMayorLabel, TalkMayor)
-                 .TalkOption(NoruneMayor(), OnOffer({"open"}), TalkMayor)
-                 .Option(NoruneMayor(), UnderWay({"active", "cleared", "finished"}), kAboutQuest, TalkMayor)
+                 .AfterFirstTalk()
+                 .Option(NoruneMayor(), OnOffer({"locked", "open"}), kAskQuest, mayor)
+                 .Option(NoruneMayor(), UnderWay({"active", "cleared"}), kAboutQuest, mayor)
                  .Build());
+    // Mint gives the Saving Book again if it's lost, so her line comes back for that.
+    const SceneFn   mint = Logged(kMintId, TalkMint);
+    const Condition book_lost = [](const Context &ctx) {
+        return !ctx.Game().HasItemAnywhere(ITEM_SAVING_BOOK);
+    };
     Register(Builder(std::string(kMintId))
                  .Stages({"new", "open", "rewarded"})
-                 .TalkOption(VillagerNo(kBrownboo, kMintVillager), Always(), TalkMint)
+                 .AfterFirstTalk()
+                 .Option(VillagerNo(kBrownboo, kMintVillager), OnOffer({"new"}), kAskQuest, mint)
+                 .Option(VillagerNo(kBrownboo, kMintVillager),
+                         Any({UnderWay({"open"}), All({AtStage("rewarded"), book_lost})}), kAboutQuest, mint)
                  .Build());
 }
 
 std::vector<Text> EnhancedQuestsTexts() {
-    std::vector<Text> texts = {kNoRoom, kMachoIntro, kGobIntro, kJakeIntro, kBonkaIntro, kHuntLabel, kHuntGiven,
-                               kHuntGoing, kHuntReward, kPikeIntro, kPaoIntro, kSamIntro, kDeviaIntro, kFishLabel,
-                               kFishCatch, kFishSize, kFishCatchGoing, kFishSizeGoing, kFishReward, kRumourLabel,
-                               kShaftTower, kChallengeLabel, kPuzzleLabel, kNoBoss, kSambaTell, kSambaWaiting,
+    std::vector<Text> texts = {kNoRoom, kMachoIntro, kGobIntro, kJakeIntro, kBonkaIntro, kHuntGiven,
+                               kHuntGoing, kHuntReward, kPikeIntro, kPaoIntro, kSamIntro, kDeviaIntro,
+                               kFishCatch, kFishSize, kFishCatchGoing, kFishSizeGoing, kFishReward,
+                               kShaftTower, kNoBoss, kSambaTell, kSambaWaiting,
                                kSambaReward, kSambaDone, kPuzzleTell, kPuzzleHint, kPuzzleSolved, kPuzzleDone,
-                               kPickleLabel, kPickleIntro, kPickleCount, kPickleShort, kPickleKey, kPickleAll,
-                               kMayorLabel, kMayorEarly, kMayorJourney, kMayorGenie, kMayorShaft, kMayorOpen,
-                               kMayorTask, kMayorReward, kMayorMaxed, kMayorFinished, kAboutQuest, kSamMore,
+                               kPickleIntro, kPickleCount, kPickleShort, kPickleKey, kPickleAll,
+                               kMayorEarly, kMayorJourney, kMayorGenie, kMayorShaft, kMayorOpen,
+                               kMayorTask, kMayorReward, kMayorMaxed, kMayorFinished, kAboutQuest, kAskQuest, kSamMore,
                                kSamRewardMore, kSamSpecial, kMintIntro, kMintLeft, kMintReward, kMintHasBook, kMintLost};
 
     for (const Rumour &rumour : Rumours()) {

@@ -396,6 +396,11 @@ public:
 
     const std::vector<Takeover> &Takeovers() const { return takeovers; }
 
+    /**
+     * The quest's choices wait until the player has heard the NPC's own words once (NoteTalkHeard).
+     */
+    bool WaitsForFirstTalk() const { return waits_for_first_talk; }
+
 private:
     friend class Builder;
 
@@ -404,6 +409,7 @@ private:
     std::vector<Rule>        rules;
     std::vector<Option>      options;
     std::vector<Takeover>    takeovers;
+    bool                     waits_for_first_talk = false;
 };
 
 /**
@@ -441,6 +447,11 @@ public:
      * Holds retail's own behaviour back for the NPCs npc matches: the quest does it instead.
      */
     Builder &TakesOver(NpcMatch npc, Retail behaviour);
+    /**
+     * None of the quest's choices show for an NPC until the player has heard that NPC's own words
+     * once: their first conversation (a rescued villager's thanks) is never lost to a quest.
+     */
+    Builder &AfterFirstTalk();
 
     /**
      * The quest; throws std::logic_error for one with no stages, or a rule or stage name that is not
@@ -486,6 +497,14 @@ void CollectOptions(const dialog::NpcContext &npc, std::vector<dialog::ChoiceIte
  * Whether a registered quest takes behaviour over from retail for an NPC.
  */
 bool TakesOver(const dialog::NpcContext &npc, Retail behaviour);
+
+/**
+ * The player has heard an NPC's own words (or an ally's line for them): quests that wait for a
+ * first talk (Builder::AfterFirstTalk) offer their choices to that NPC from the next conversation.
+ * Kept with the quests' progress.
+ */
+void NoteTalkHeard(const dialog::NpcContext &npc);
+bool TalkHeard(const dialog::NpcContext &npc);
 
 /**
  * A new game: every quest at its first stage, with no numbers.

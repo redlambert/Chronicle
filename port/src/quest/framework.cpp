@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <print>
 #include <ranges>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -33,12 +34,18 @@ struct State {
     std::vector<std::unique_ptr<Entry>> quests;
     // Progress a save had for quests that are not registered, kept to write back.
     std::map<std::string, json> orphans;
-    IGame                      *game = nullptr;
+    // NPCs whose own words the player has heard, as "map:npc" (NoteTalkHeard).
+    std::set<std::string> heard;
+    IGame                *game = nullptr;
 };
 
 State &Get() {
     static State state;
     return state;
+}
+
+std::string HeardKey(const dialog::NpcContext &npc) {
+    return std::to_string(npc.map_no) + ":" + std::to_string(npc.npc_id);
 }
 
 Entry *FindEntry(std::string_view id) {
@@ -312,6 +319,11 @@ Builder &Builder::TalkOption(NpcMatch npc, Condition when, SceneFn on_select) {
     return *this;
 }
 
+Builder &Builder::AfterFirstTalk() {
+    quest.waits_for_first_talk = true;
+    return *this;
+}
+
 Builder &Builder::TakesOver(NpcMatch npc, Retail behaviour) {
     quest.takeovers.push_back({.npc = std::move(npc), .behaviour = behaviour});
     return *this;
@@ -361,6 +373,7 @@ void Clear() {
     State &state = Get();
     state.quests.clear();
     state.orphans.clear();
+    state.heard.clear();
 }
 
 const Definition *Find(std::string_view id) {
@@ -412,7 +425,11 @@ void CollectOptions(const dialog::NpcContext &npc, std::vector<dialog::ChoiceIte
         return;
     }
     Evaluate();
+    const bool heard = TalkHeard(npc);
     for (const std::unique_ptr<Entry> &entry : state.quests) {
+        if (entry->quest.WaitsForFirstTalk() && !heard) {
+            continue;
+        }
         Context                                ctx(entry->quest, entry->progress, *state.game);
         const std::vector<Definition::Option> &options = entry->quest.Options();
         for (size_t index = 0; index < options.size(); ++index) {
@@ -437,12 +454,23 @@ bool TakesOver(const dialog::NpcContext &npc, Retail behaviour) {
     return false;
 }
 
+void NoteTalkHeard(const dialog::NpcContext &npc) {
+    if (npc.map_no >= 0 && npc.npc_id >= 0 && Get().heard.insert(HeardKey(npc)).second) {
+        std::println("[Quests] first talk heard: map {} villager {} ({})", npc.map_no, npc.npc_id, npc.model);
+    }
+}
+
+bool TalkHeard(const dialog::NpcContext &npc) {
+    return Get().heard.contains(HeardKey(npc));
+}
+
 void ResetProgress() {
     State &state = Get();
     for (const std::unique_ptr<Entry> &entry : state.quests) {
         entry->progress = Fresh(entry->quest);
     }
     state.orphans.clear();
+    state.heard.clear();
 }
 
 std::string SaveJson() {
@@ -456,7 +484,8 @@ std::string SaveJson() {
     }
     return json{
         {"version", kSaveVersion},
-        {"quests",  quests      }
+        {"quests",  quests      },
+        {"heard",   state.heard }
     }
         .dump(2);
 }
@@ -474,6 +503,14 @@ bool LoadJson(std::string_view text) {
         return false;
     }
     State &state = Get();
+    // Saves from before the first-talk rule have no list: every NPC starts unheard.
+    if (const auto heard = saved.find("heard"); heard != saved.end() && heard->is_array()) {
+        for (const json &key : *heard) {
+            if (key.is_string()) {
+                state.heard.insert(key.get<std::string>());
+            }
+        }
+    }
     for (const auto &[id, progress] : quests->items()) {
         if (Entry *entry = FindEntry(id)) {
             entry->progress = ProgressFrom(entry->quest, progress);
