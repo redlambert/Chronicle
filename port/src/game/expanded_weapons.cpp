@@ -37,7 +37,9 @@
 #include "hitvalue.hpp"
 #include "itembombeffect.hpp"
 #include "mainselect.hpp"
+#include "menu_dungeon.hpp"
 #include "menu_inventory.hpp"
+#include "menu_misc.hpp"
 #include "mds.hpp"
 #include "menu_save.hpp"
 #include "menuetc.hpp"
@@ -359,6 +361,38 @@ void Curse(int chara) {
     UserStatus->ailments[chara] |= AILMENT_CURSE;
 }
 
+// ── WHP of the weapon in hand ───────────────────────────────────────────────────────────────
+
+/**
+ * The active character's equipped weapon as the bag holds it: the one that wears, breaks and
+ * shows on the WHP gauge. NowWeaponHave is only a copy made from it.
+ */
+WEAPON_HAVE *HeldWeaponInBag() {
+    if (UserStatus == nullptr) {
+        return nullptr;
+    }
+
+    const s8 chara = UserStatus->cur_chara;
+    return &UserStatus->chara_weapons[chara][UserStatus->equipped_weapon_slot[chara]];
+}
+
+/**
+ * Sets the WHP of the weapon in hand on the bag's weapon, then makes the copy again from it.
+ */
+void SetHeldWhp(float whp) {
+    WEAPON_HAVE *weapon = HeldWeaponInBag();
+
+    if (weapon == nullptr) {
+        return;
+    }
+
+    weapon->durability_f = whp;
+
+    if (NowWeaponHave != nullptr) {
+        SetWeaponAttachStatus(NowWeaponHave);
+    }
+}
+
 /**
  * The curse a held Evilcise or Maneater keeps on chara: Toan, or Xiao by Super Steve's sphere.
  */
@@ -428,12 +462,14 @@ void CurseStep(int chara, int held, CurseState &curse) {
 
         if (curse.drain_steps >= kStepsPerSecond) {
             curse.drain_steps = 0;
-            const float durability = NowWeaponHave->durability_f;
-            const float max_durability = NowWeaponHave->durability;
+            // Read and written on the bag's weapon: the copy in NowWeaponHave isn't worn down.
+            const WEAPON_HAVE *weapon = HeldWeaponInBag();
+            const float        durability = weapon != nullptr ? weapon->durability_f : 0.0f;
+            const float        max_durability = weapon != nullptr ? weapon->durability : 0.0f;
 
             if (!knocked_out && UserStatus->hp[chara] > 1 && max_durability > 0.0f && durability > 0.0f && durability <= 0.2f * max_durability) {
                 UserStatus->hp[chara]--;
-                NowWeaponHave->durability_f = std::min(max_durability, durability + 1.0f);
+                SetHeldWhp(std::min(max_durability, durability + 1.0f));
             }
         }
     }
@@ -6172,7 +6208,10 @@ void SpringStep(bool in_spring) {
     // Spring's Blessing: stepping into the water mends the knife and blesses it for a minute,
     // the blade three times its length and its attack doubled; standing in it keeps it fresh.
     if (in_spring && !g_knife_was_in_spring) {
-        NowWeaponHave->durability_f = NowWeaponHave->durability;
+        // Mended on the bag's weapon, which is the one that wears and breaks.
+        if (WEAPON_HAVE *knife = HeldWeaponInBag(); knife != nullptr) {
+            SetHeldWhp(knife->durability);
+        }
 
         if (g_knife_bless_steps == 0) {
             ShowDungeonMessage("The spring's blessing surges\nthrough the Kitchen Knife!", 4 * kStepsPerSecond);
@@ -6838,9 +6877,34 @@ bool UseQuickPowder() {
     }
 
     if (item_no == ITEM_REPAIR_POWDER) {
-        if (NowWeaponHave != nullptr && NowWeaponHave->durability_f < NowWeaponHave->durability) {
+        // The weapon in the bag is the one that wears, breaks and shows on the WHP gauge;
+        // NowWeaponHave is only a copy made from it. The repair goes on the bag's weapon and
+        // the copy is made again from it.
+        const s8     chara = UserStatus->cur_chara;
+        WEAPON_HAVE *weapon = &UserStatus->chara_weapons[chara][UserStatus->equipped_weapon_slot[chara]];
+        const bool   broken_default = static_cast<CDngStatusData *>(UserStatus)->CheckDefaultWeapon(chara) == 0;
+
+        if (broken_default || weapon->durability_f < weapon->durability) {
             DelActiveItem(itemNowSel);
-            NowWeaponHave->durability_f = NowWeaponHave->durability;
+
+            // A broken starting weapon comes back whole, as Repair Powder from the menu does.
+            if (broken_default) {
+                weapon->item_no = static_cast<s16>(weapon->item_no + 1);
+                WepDataListToHaveCopy(weapon->item_no, weapon);
+            }
+
+            SetHeldWhp(weapon->durability);
+
+            if (broken_default) {
+                EquipWeaponFrame(&DefaultWeapon, chara, CharaMainHandViewFlag);
+
+                if (chara == CHARA_OSMOND) {
+                    NowMainEffect = &CharaMainEffectCrash;
+                    BtActStatus.gun_type = 0;
+                }
+            }
+
+            MenuWeaponSpSet(&MainWeapon, weapon);
             DngMessMan.message = 0xBC;
             DngMessMan.timer = 0xF0;
             DngMessMan.steev_window = false;
