@@ -32,3 +32,10 @@
 - Cause: `MonsterNameMake(int, bool)` (menu_misc.cpp) asks `Color2Clut(FONT_COLOR_MAGENTA)`, but `FontColorTbl` (gameutil.cpp) had no magenta entry, so `Color2Clut` returned 0 and entry 0 draws with ClsMes's default grey
 - Change: port/src/game/gameutil.cpp, `FontColorTbl` entry 14 (one of seven spare greys, 8 to 14) is now `FONT_COLOR_MAGENTA`. The draw code in clsmes.cpp already had magenta's colours
 - Unchecked: game text colour codes can pick table entries by number (clsmes.cpp ~1143). No text in the code base was found picking entry 14, but the game's own text data wasn't searched
+
+## Miniboss Stamina off by default (also in this zip)
+- Alec's call: the option is now off by default
+- port/src/platform/config.hpp: `miniboss_stamina` defaults to false
+- port/src/platform/config.cpp: saved as `game.miniboss_stamina_on`; the old `game.miniboss_stamina` key is still read (so it isn't an unknown key) but its value is dropped, so a config saved while the option was on by default starts off. The Game options row key stays `game.miniboss_stamina` (it's only used for text lookup)
+- With it off, minibosses get only the game's own stamina state, the same as their species (it comes and goes); Expanded's scaling is unchanged
+- Alec is weighing whether the miniboss rate (about 1 per floor on average, at least one on about 65% of floors) is too high; no change made

@@ -437,8 +437,14 @@ bool Apply(Config &config, std::string_view name, const Json &value) {
     if (name == "game.harder_enemy_ai") {
         return ReadBool(value, config.harder_enemy_ai);
     }
-    if (name == "game.miniboss_stamina") {
+    // Miniboss Stamina went from on to off by default (Dec 2026). It's saved under a new name so
+    // a config written while it was on by default starts off; the old name is read and dropped.
+    if (name == "game.miniboss_stamina_on") {
         return ReadBool(value, config.miniboss_stamina);
+    }
+    if (name == "game.miniboss_stamina") {
+        bool old_default = false;
+        return ReadBool(value, old_default);
     }
     if (name == "audio.music") {
         return ReadBool(value, config.music);
@@ -763,7 +769,7 @@ std::string ConfigSerialize(const Config &config) {
     root["game"]["autosave"] = config.autosave;
     root["game"]["weapon_beep"] = config.weapon_beep;
     root["game"]["harder_enemy_ai"] = config.harder_enemy_ai;
-    root["game"]["miniboss_stamina"] = config.miniboss_stamina;
+    root["game"]["miniboss_stamina_on"] = config.miniboss_stamina;
     root["game"]["text_wipe"] = config.text_wipe;
     root["game"]["language"] = std::string(kLanguageNames[config.language >= 2 && config.language <= 6 ? config.language : 0]);
     const ConfigGameOptions &options = config.options;
