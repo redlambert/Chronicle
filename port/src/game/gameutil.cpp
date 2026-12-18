@@ -1899,9 +1899,11 @@ u32 FontColorTbl[16] = {
     0x00000000,      FONT_COLOR_BROWN, FONT_COLOR_WHITE,        FONT_COLOR_YELLOW,
     FONT_COLOR_CYAN, FONT_COLOR_GREEN, FONT_COLOR_BROWN_OPAQUE, FONT_COLOR_GOLD,
     FONT_COLOR_GREY, FONT_COLOR_GREY,  FONT_COLOR_GREY,         FONT_COLOR_GREY,
-    FONT_COLOR_GREY, FONT_COLOR_GREY,  FONT_COLOR_GREY,         0x00000000,
+    FONT_COLOR_GREY, FONT_COLOR_GREY,  FONT_COLOR_MAGENTA,      0x00000000,
 };
 // clang-format on
+// Entry 14 was a spare grey; it holds magenta for the miniboss name tag. Color2Clut only finds a
+// colour that's in this table, and a colour it can't find comes back as entry 0, drawn grey.
 
 int Mes1MakeFlg = 1;
 int Mes2MakeFlg = 1;

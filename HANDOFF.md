@@ -26,3 +26,9 @@
 - Kitchen Knife Spring's Blessing (`SpringStep()`): the mend on stepping into the spring now goes on the bag weapon
 - Maneater Blood Price (in `CurseStep()`): the low-WHP check now reads the bag weapon (the copy was never worn down, so the check could not see low WHP), and the +1 WHP goes on the bag weapon
 - No `NowWeaponHave->durability_f =` writes are left in expanded_weapons.cpp
+
+## Miniboss magenta name tag (also in this zip)
+- In play the miniboss tag has always shown grey
+- Cause: `MonsterNameMake(int, bool)` (menu_misc.cpp) asks `Color2Clut(FONT_COLOR_MAGENTA)`, but `FontColorTbl` (gameutil.cpp) had no magenta entry, so `Color2Clut` returned 0 and entry 0 draws with ClsMes's default grey
+- Change: port/src/game/gameutil.cpp, `FontColorTbl` entry 14 (one of seven spare greys, 8 to 14) is now `FONT_COLOR_MAGENTA`. The draw code in clsmes.cpp already had magenta's colours
+- Unchecked: game text colour codes can pick table entries by number (clsmes.cpp ~1143). No text in the code base was found picking entry 14, but the game's own text data wasn't searched
