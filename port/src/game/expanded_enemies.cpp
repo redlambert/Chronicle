@@ -20,6 +20,7 @@
 #include "itemdata.hpp"
 #include "monstorunit.hpp"
 #include "platform/config.hpp"
+#include "render/texture_registry.hpp"
 #include "savedata.hpp"
 #include "userstatus.hpp"
 
@@ -271,6 +272,7 @@ struct Miniboss {
     int slot;
     s16 name_no;
     bool alive;
+    int hue = 0; // degrees its colours are turned round the colour wheel as it's drawn
 };
 
 struct PendingBoost {
@@ -360,7 +362,12 @@ void LootFor(CMonstorUnit *unit, int m, int dungeon) {
     std::println("[Miniboss] slot {} rolled loot {}", m, boss.drop_item);
 }
 
-void Promote(CMonstorUnit *unit, int m, int dungeon) {
+// The turns a miniboss's colours can take: never a small one, so it always reads as different.
+constexpr int kHueStep = 30;
+constexpr int kHueLeast = 60;
+constexpr int kHueChoices = 9; // 60 to 300 degrees
+
+void Promote(CMonstorUnit *unit, int m, int dungeon, int hue = -1) {
     MONSTOR &boss = unit->monster[m];
 
     for (int i = 0; i <= boss.attachment_count && i < 3; i++) {
@@ -414,8 +421,13 @@ void Promote(CMonstorUnit *unit, int m, int dungeon) {
     boss.item_damage_rate = kItemResist;
 
     LootFor(unit, m, dungeon);
-    g_minibosses.push_back({.slot = m, .name_no = boss.name_no, .alive = true});
-    std::println("[Miniboss] slot {} (species {}) is a miniboss: hp {}", m, boss.name_no, boss.max_hp);
+    // A new miniboss takes a random turn; one brought back from the other side keeps its own.
+    if (hue < 0) {
+        hue = kHueLeast + kHueStep * Roll(kHueChoices);
+    }
+
+    g_minibosses.push_back({.slot = m, .name_no = boss.name_no, .alive = true, .hue = hue});
+    std::println("[Miniboss] slot {} (species {}) is a miniboss: hp {}, colours turned {} degrees", m, boss.name_no, boss.max_hp, hue);
 }
 
 void RollMinibosses(CMonstorUnit *unit, int dungeon) {
@@ -472,7 +484,15 @@ void RestoreMinibosses(CMonstorUnit *unit, int dungeon, const std::vector<Minibo
             monster.drop_item = -1;
         }
 
-        Promote(unit, slot, dungeon);
+        int hue = -1;
+
+        for (const Miniboss &boss : saved) {
+            if (boss.slot == slot) {
+                hue = boss.hue;
+            }
+        }
+
+        Promote(unit, slot, dungeon, hue);
     }
 }
 
@@ -995,10 +1015,20 @@ void MinibossesPlaced(CMonstorUnit *unit) {
     } else {
         RollMinibosses(unit, dungeon);
     }
+
+    // The minibosses' turned textures are made now, while the floor loads, not on their first draw.
+    for (const Miniboss &boss : g_minibosses) {
+        render::PortPrepareHue(boss.hue);
+    }
 }
 
 bool IsMiniboss(int monster_no) {
     return FindMiniboss(monster_no) != nullptr;
+}
+
+int MinibossHue(int monster_no) {
+    const Miniboss *boss = FindMiniboss(monster_no);
+    return boss != nullptr ? boss->hue : 0;
 }
 
 float MinibossBodyRadius(int monster_no, float radius) {

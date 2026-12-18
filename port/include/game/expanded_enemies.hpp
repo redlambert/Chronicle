@@ -27,6 +27,12 @@ void MinibossesPlaced(CMonstorUnit *unit);
 bool IsMiniboss(int monster_no);
 
 /**
+ * Degrees the monster in this slot has its colours turned round the colour wheel as it's drawn:
+ * a random turn for each miniboss, 0 for every other monster.
+ */
+int MinibossHue(int monster_no);
+
+/**
  * Scale for a body (damage-taking) sphere the monster's script gives it.
  */
 float MinibossBodyRadius(int monster_no, float radius);

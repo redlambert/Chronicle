@@ -605,6 +605,14 @@ void Enter(CTextureManager &manager, EnterMode mode, int block, char *name, u_ch
             psm = SCE_GS_PSMCT32;
         }
         tbp = PortCreateTexture(decoded, PortTextureOwner::Manager, &cbp);
+
+        // Dark Cloud Expanded port: the enemies' textures (block 42, what DrawMonstor reloads) are
+        // kept, so a miniboss can be drawn with its colours turned.
+        constexpr int kMonsterBlock = 42;
+
+        if (mode != EnterMode::Fixed && block == kMonsterBlock) {
+            PortKeepHueSource(tbp, decoded);
+        }
     }
     tex->tex0 = Tex0(tbp, tbw, psm, tw, th, cbp, indexed ? 1 : 0);
 

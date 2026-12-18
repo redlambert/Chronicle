@@ -6,6 +6,7 @@
 #include "render/texture_registry.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <bit>
 #include <cctype>
@@ -235,6 +236,97 @@ unsigned RegisterPalette(const std::array<uint32_t, 256> &rgba, bool four_bit, P
         }
     }
     return key;
+}
+
+// Dark Cloud Expanded port: the minibosses' turned colours (PortKeepHueSource, PortSetDrawHue).
+struct HueSource {
+    PortDecodedTexture                       decoded;
+    std::vector<std::pair<int, unsigned>> variants; // turn in degrees, key of the turned copy
+};
+
+std::unordered_map<unsigned, HueSource> &HueSources() {
+    static std::unordered_map<unsigned, HueSource> sources;
+    return sources;
+}
+
+int g_draw_hue = 0;
+
+// Turns one level's colours by degrees, keeping each pixel's saturation, brightness and alpha.
+void TurnHue(std::vector<uint8_t> &rgba, int degrees) {
+    const float turn = static_cast<float>(((degrees % 360) + 360) % 360) / 60.0f;
+
+    for (std::size_t i = 0; i + 3 < rgba.size(); i += 4) {
+        const float r = rgba[i] / 255.0f;
+        const float g = rgba[i + 1] / 255.0f;
+        const float b = rgba[i + 2] / 255.0f;
+        const float top = std::max({r, g, b});
+        const float low = std::min({r, g, b});
+        const float span = top - low;
+
+        // Greys have no hue to turn.
+        if (span < 1.0f / 255.0f) {
+            continue;
+        }
+
+        float hue = 0.0f;
+
+        if (top == r) {
+            hue = std::fmod((g - b) / span + 6.0f, 6.0f);
+        } else if (top == g) {
+            hue = (b - r) / span + 2.0f;
+        } else {
+            hue = (r - g) / span + 4.0f;
+        }
+
+        hue = std::fmod(hue + turn, 6.0f);
+
+        const float rise = span * (1.0f - std::fabs(std::fmod(hue, 2.0f) - 1.0f));
+        float       out[3] = {};
+
+        switch (static_cast<int>(hue)) {
+            case 0: out[0] = span; out[1] = rise; break;
+            case 1: out[0] = rise; out[1] = span; break;
+            case 2: out[1] = span; out[2] = rise; break;
+            case 3: out[1] = rise; out[2] = span; break;
+            case 4: out[0] = rise; out[2] = span; break;
+            default: out[0] = span; out[2] = rise; break;
+        }
+
+        for (int c = 0; c < 3; c++) {
+            rgba[i + c] = static_cast<uint8_t>(std::clamp(std::lround((out[c] + low) * 255.0f), 0L, 255L));
+        }
+    }
+}
+
+// The key of the kept texture's copy turned by degrees, made now if it doesn't exist; 0 when the
+// key keeps no pixels or the renderer isn't up.
+unsigned TurnedCopy(unsigned key, int degrees) {
+    const auto source = HueSources().find(key);
+
+    if (source == HueSources().end() || degrees == 0) {
+        return 0;
+    }
+
+    for (const auto &[turn, variant] : source->second.variants) {
+        if (turn == degrees && PortKeyLive(variant)) {
+            return variant;
+        }
+    }
+
+    if (!RendererUp()) {
+        return 0;
+    }
+
+    PortDecodedTexture turned = source->second.decoded;
+
+    for (std::vector<uint8_t> &level : turned.levels) {
+        TurnHue(level, degrees);
+    }
+
+    // Released with the texture it was made from (PortReleaseKey).
+    const unsigned variant = PortCreateTexture(turned, PortTextureOwner::Other, nullptr);
+    source->second.variants.emplace_back(degrees, variant);
+    return variant;
 }
 
 void ReportOnce(bool &reported, const char *what, unsigned src, unsigned dst) {
@@ -722,6 +814,21 @@ unsigned PortCreatePlaceholder(std::string_view name, unsigned width, unsigned h
 }
 
 void PortReleaseKey(unsigned key) {
+    // Dark Cloud Expanded port: a released texture takes its kept pixels and turned copies with it.
+    if (const auto source = HueSources().find(key); source != HueSources().end()) {
+        const std::vector<std::pair<int, unsigned>> variants = std::move(source->second.variants);
+        HueSources().erase(source);
+
+        for (const auto &[turn, variant] : variants) {
+            PortReleaseKey(variant);
+        }
+    } else {
+        // A turned copy released on its own leaves its source's list, so its key isn't used again.
+        for (auto &[source_key, kept] : HueSources()) {
+            std::erase_if(kept.variants, [key](const std::pair<int, unsigned> &variant) { return variant.second == key; });
+        }
+    }
+
     Entry *entry = Live(key);
     if (entry == nullptr) {
         return;
@@ -774,6 +881,13 @@ PortTextureRef PortTextureFromTex0(u_long tex0, u_long tex1) {
         ref.valid = ref.binding.texture != gfx::kNullTexture && ref.binding.palette != gfx::kNullTexture;
         return ref;
     }
+    // Dark Cloud Expanded port: a miniboss being drawn takes its texture's turned copy.
+    if (g_draw_hue != 0) {
+        if (const Entry *turned = Live(TurnedCopy(tbp, g_draw_hue)); turned != nullptr && turned->kind == EntryKind::Image) {
+            ref.binding.texture = EntryTexture(*turned);
+        }
+    }
+
     ref.valid = ref.binding.texture != gfx::kNullTexture;
     return ref;
 }
@@ -828,7 +942,24 @@ bool PortMoveImage(unsigned src_tbp, unsigned src_psm, int x, int y, int width, 
                    dst_tbp);
         return false;
     }
-    return gfx::CopyTexture(src.texture, gfx::Rect{.x = x, .y = y, .w = width, .h = height}, dst.texture, dst_x, dst_y);
+    const bool moved =
+        gfx::CopyTexture(src.texture, gfx::Rect{.x = x, .y = y, .w = width, .h = height}, dst.texture, dst_x, dst_y);
+
+    // Dark Cloud Expanded port: a texture animation (textureanime.cpp) copies image regions; each
+    // turned copy of the image written to takes the same region from the source's copy at its turn,
+    // or from the source itself when that keeps no pixels.
+    if (moved) {
+        if (const auto target = HueSources().find(dst_tbp); target != HueSources().end()) {
+            const std::vector<std::pair<int, unsigned>> variants = target->second.variants;
+
+            for (const auto &[turn, variant] : variants) {
+                const unsigned from = TurnedCopy(src_tbp, turn);
+                PortMoveImage(from != 0 ? from : src_tbp, src_psm, x, y, width, height, variant, dst_psm, dst_x, dst_y);
+            }
+        }
+    }
+
+    return moved;
 }
 
 bool PortMoveImage(const sceGsTex0 &src, int x, int y, int width, int height, const sceGsTex0 &dst, int dst_x,
@@ -856,6 +987,44 @@ bool PortLoadClut(unsigned cbp, const u_int *clut) {
         gfx::UpdatePalette(entry->texture, rgba.data());
     }
     return true;
+}
+
+void PortKeepHueSource(unsigned key, const PortDecodedTexture &decoded) {
+    if (key == 0 || decoded.format != gfx::TextureFormat::Rgba8 || decoded.levels.empty()) {
+        return;
+    }
+
+    HueSource &source = HueSources()[key];
+
+    // A key handed out again: the copies made from the texture that had it go.
+    for (const auto &[turn, variant] : source.variants) {
+        PortReleaseKey(variant);
+    }
+
+    source = HueSource{.decoded = decoded, .variants = {}};
+}
+
+void PortPrepareHue(int degrees) {
+    degrees = ((degrees % 360) + 360) % 360;
+
+    if (degrees == 0) {
+        return;
+    }
+
+    std::vector<unsigned> keys;
+    keys.reserve(HueSources().size());
+
+    for (const auto &[key, kept] : HueSources()) {
+        keys.push_back(key);
+    }
+
+    for (const unsigned key : keys) {
+        TurnedCopy(key, degrees);
+    }
+}
+
+void PortSetDrawHue(int degrees) {
+    g_draw_hue = ((degrees % 360) + 360) % 360;
 }
 
 bool PortPaletteEntries(unsigned cbp, uint32_t *rgba) {

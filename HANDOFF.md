@@ -39,3 +39,18 @@
 - port/src/platform/config.cpp: saved as `game.miniboss_stamina_on`; the old `game.miniboss_stamina` key is still read (so it isn't an unknown key) but its value is dropped, so a config saved while the option was on by default starts off. The Game options row key stays `game.miniboss_stamina` (it's only used for text lookup)
 - With it off, minibosses get only the game's own stamina state, the same as their species (it comes and goes); Expanded's scaling is unchanged
 - Alec is weighing whether the miniboss rate (about 1 per floor on average, at least one on about 65% of floors) is too high; no change made
+
+## Miniboss hue shift (also in this zip)
+- Alec's pick (Option A, random fixed turn per miniboss; he chose A, the random fixed turn was Claude's recommendation)
+- Why not palettes: the build loads textures through the baked path (`PortLoadBakedTexture`), which makes every texture full colour (Rgba8), so a palette swap would do nothing
+- port/src/game/texture.cpp `Enter()`: after `PortCreateTexture`, textures entered into block 42 (the block `DrawMonstor` reloads) call `PortKeepHueSource(tbp, decoded)`
+- port/src/render/texture_registry.cpp/.hpp: `PortKeepHueSource` keeps a copy of the decoded pixels per key; `PortSetDrawHue(degrees)` sets a turn for what's drawn next; `PortTextureFromTex0` (full-colour image branch) swaps in a turned copy while a turn is set, making it on first use with `PortCreateTexture(..., PortTextureOwner::Other)`. `TurnHue` rotates hue in HSV, keeping saturation, value and alpha; greys are left alone. `PortReleaseKey` releases a texture's turned copies with it, and drops a turned copy from its source's list if released on its own
+- port/src/game/expanded_enemies.cpp/.hpp: `Miniboss.hue`; `Promote(..., hue = -1)` picks 60 + 30 x Roll(9) degrees; `RestoreMinibosses` passes each saved miniboss's hue back; new `MinibossHue(slot)`
+- port/src/game/monstorunit.cpp `DrawMonstor()`: `render::PortSetDrawHue(expanded::MinibossHue(i))` before `character->Draw()`, back to 0 after
+- Follow-ups done in this zip:
+  - Attachment parts: `InitMonster` code parents them with `frame->SetParent(chara[m][0].frame)`, so they draw inside the body's `Draw()` and take the turn. No change needed
+  - Texture animation: `textureanime.cpp` animates by `PortMoveImage` (image region copies). `PortMoveImage` now repeats each move onto every turned copy of the destination, taking the region from the source's turned copy at the same turn (or the untouched source if it keeps no pixels)
+  - Hitch: `MinibossesPlaced()` calls `render::PortPrepareHue(hue)` for each miniboss, which makes every kept monster texture's turned copy at that turn during floor load. Costs one copy of every block-42 texture per distinct turn on the floor. A texture that loads after that point still gets its copy on first draw
+  - Registry refactor: `TurnedCopy(key, degrees)` (anonymous namespace) finds or makes a turned copy; the resolver, `PortPrepareHue` and the animation mirror all use it
+- Still open: grey and dark enemies barely change (HSV turn leaves greys alone and dark stays dark); waiting on Alec's pick
+- Paused, not in this zip: the floating-ember floor shadow (dark shadow, red light at its rim fading out across the floor). Alec liked it from a StockCake "Floating Ember Glow" photo; code was written then set back when he chose the hue shift. Building blocks: `GroundShadow` geometry + `GlowDisc` added blend in expanded_effects.cpp, two procedural textures (crisp shadow disc, rim-to-outward glow ring)

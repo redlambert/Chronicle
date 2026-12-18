@@ -37,6 +37,7 @@
 #include "platform/config.hpp"
 #include "randomitem.hpp"
 #include "rect.hpp"
+#include "render/texture_registry.hpp"
 #include "runscript_opcodes.hpp"
 #include "savedata.hpp"
 #include "shot_effect_pack.hpp"
@@ -825,7 +826,11 @@ void CMonstorUnit::DrawMonstor() {
             }
 
             chara[i][0].Step();
+
+            // Dark Cloud Expanded port: a miniboss is drawn with its colours turned.
+            render::PortSetDrawHue(expanded::MinibossHue(i));
             character->Draw();
+            render::PortSetDrawHue(0);
 
             for (int j = 0; j < monster[i].attachment_count; j++) {
                 if (chara[i][j + 1].frame != nullptr) {

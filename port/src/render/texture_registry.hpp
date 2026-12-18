@@ -182,4 +182,29 @@ bool PortLoadClut(unsigned cbp, const u_int *clut);
  */
 bool PortPaletteEntries(unsigned cbp, uint32_t *rgba);
 
+/*
+ * Dark Cloud Expanded port: minibosses drawn with their colours turned round the colour wheel.
+ * A miniboss shares its textures with the rest of its species, so the turned colours live in
+ * copies: the texture manager keeps the pixels of each monster texture as it enters it, and the
+ * first draw at a turn makes that texture's turned copy, kept until the texture is released.
+ */
+
+/**
+ * Keeps a copy of a full-colour texture's pixels under its key, so turned copies can be made of
+ * it later. Indexed textures are left out.
+ */
+void PortKeepHueSource(unsigned key, const PortDecodedTexture &decoded);
+
+/**
+ * Makes every kept texture's copy turned by degrees now, so the first draw at that turn has
+ * nothing left to make.
+ */
+void PortPrepareHue(int degrees);
+
+/**
+ * Sets the turn, in degrees, for what is drawn next: a kept texture resolves to its turned copy
+ * until this is set back to 0.
+ */
+void PortSetDrawHue(int degrees);
+
 } // namespace dc::render
