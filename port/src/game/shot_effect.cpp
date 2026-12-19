@@ -29,7 +29,7 @@ namespace dc::game {
 
 void CSHOT::draw() {
     for (int shot = 0; shot < 12; shot++) {
-        if (used[shot] != 0) {
+        if (used[shot] != 0 && !expanded::PelletHidden(shot)) {
             // Dark Cloud Expanded: a slingshot's sphere on Super Steve brings its own pellet.
             int texture_cell = expanded::PelletSpriteItem(NowWeaponHave->item_no) - 299;
             texture_cell--;

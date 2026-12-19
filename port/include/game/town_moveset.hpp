@@ -42,4 +42,12 @@ const char *BaseModel(int ally);
  */
 bool Build(int ally, const Bytes &base, const Reader &read, Bytes &out, std::vector<std::string> &log);
 
+/**
+ * Dark Cloud Expanded: the Divine Beast Title cat's float-up. The town cat's vertical leap from
+ * donor (gedit/e01/chara/e04c04cat.chr, frames 160..169) is spliced into cat (the s86 town cat's
+ * pack) at frames 285..294. out is the rebuilt pack; log gets one line either way. False, with out
+ * empty, if nothing could be spliced.
+ */
+bool SpliceCatFloat(const Bytes &cat, const Bytes &donor, Bytes &out, std::vector<std::string> &log);
+
 } // namespace dc::game::moveset

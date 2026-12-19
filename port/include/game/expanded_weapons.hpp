@@ -444,6 +444,12 @@ void OnPelletSpawned(int slot);
 bool PelletDeparts(CSHOT *shots, int slot);
 
 /**
+ * Dark Cloud Expanded: whether a player pellet is drawn as something else (the Matador's charged
+ * pellet flies as the slingshot), so its own sprite is skipped.
+ */
+bool PelletHidden(int slot);
+
+/**
  * A pellet has just planted its hit and ended, on a monster or not: the charged pellets' kick
  * and guard pass, and the ricochet.
  */

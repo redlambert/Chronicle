@@ -1774,6 +1774,63 @@ const char *BaseModel(int ally) {
     return ch != nullptr ? ch->base : nullptr;
 }
 
+bool SpliceCatFloat(const Bytes &cat, const Bytes &donor, Bytes &out, std::vector<std::string> &log) {
+    // Dark Cloud Expanded (CatPackBakes.cs): the town cat's float-up, the first ten frames of the
+    // vertical leap in gedit/e01/chara/e04c04cat.chr (160..169), put into the s86 cat's own motion
+    // at 285..294, where it has no keys. Joint by joint, by name.
+    constexpr int kSrcLo = 160, kSrcHi = 169, kDstLo = 285, kDstHi = 294;
+    out.clear();
+
+    try {
+        Pack    pack = ParsePack(cat);
+        Pack    from = ParsePack(donor);
+        CfgInfo cfg = CfgOf(pack);
+        CfgInfo from_cfg = CfgOf(from);
+
+        const std::vector<std::string> dframes = MdsFrames(pack.Require(cfg.body_mds).Payload());
+        const std::vector<std::string> sframes = AliasRoot(MdsFrames(from.Require(from_cfg.body_mds).Payload()), dframes);
+        Mot                            dst = ReadMot(pack, cfg.body_mot);
+        Mot                            src = ReadMot(from, from_cfg.body_mot);
+
+        // Every source track gets keys at both ends of the window, so a joint that holds still
+        // there still lands its pose instead of carrying the cat's last key over.
+        for (Track &t : src.tracks) {
+            if (t.keys.empty()) {
+                continue;
+            }
+
+            for (const int edge : {kSrcLo, kSrcHi}) {
+                if (std::ranges::none_of(t.keys, [&](const Key &k) { return static_cast<int>(k.Frame()) == edge; })) {
+                    if (const std::optional<Vec4> v = SampleTrack(t, edge)) {
+                        t.keys.push_back(NewKey(static_cast<std::uint32_t>(edge), *v));
+                    }
+                }
+            }
+
+            t.Sort();
+        }
+
+        int already = 0;
+
+        for (const Track &t : dst.tracks) {
+            already += t.HasKeysIn(kDstLo, kDstHi) ? 1 : 0;
+        }
+
+        const Splice report = SpliceByJoint(dst, src, sframes, dframes, kSrcLo, kSrcHi, kDstLo, kDstHi);
+        WriteMot(pack, cfg.body_mot, dst);
+        out = RebuildPack(pack);
+
+        log.push_back(std::format("cat float-up: {} tracks written, {} source joints not on the cat, {} with no cat track, "
+                                  "{} cat tracks already had keys at {}..{}; {} -> {} bytes",
+                                  report.written, report.no_joint, report.no_track, already, kDstLo, kDstHi, cat.size(), out.size()));
+        return report.written > 0;
+    } catch (const std::exception &error) {
+        log.push_back(std::format("cat float-up: not spliced: {}", error.what()));
+        out.clear();
+        return false;
+    }
+}
+
 bool Build(int ally, const Bytes &base, const Reader &read, Bytes &out, std::vector<std::string> &log) {
     out.clear();
     const Character *ch = CharacterFor(ally);

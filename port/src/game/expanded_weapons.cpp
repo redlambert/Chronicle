@@ -27,6 +27,7 @@
 #include "dngmessageman.hpp"
 #include "dngstatusdata.hpp"
 #include "camerafollow.hpp"
+#include "dataset.hpp"
 #include "dungeonmap.hpp"
 #include "healeffect.hpp"
 #include "dungeonparts.hpp"
@@ -58,6 +59,8 @@
 #include "userstatus.hpp"
 #include "quest/enhanced.hpp"
 #include "quest/framework.hpp"
+#include "shot_utils.hpp"
+#include "town_moveset.hpp"
 
 namespace dc::game {
 
@@ -106,6 +109,9 @@ bool IsPockle(const MONSTOR &monster);
 void PockleStep();
 void PockleReset();
 bool CatLaunch(const float *world, const float *vector, int damage);
+void BullLaunch(CSHOT *shots, int slot);
+void BullStep();
+void BullDraw();
 void CatStep();
 void CatDraw();
 void CatReset();
@@ -2103,6 +2109,7 @@ struct Pellet {
     bool  crush = false;       // a Charging Bull pellet, which passes guards
     int   sword = -1;          // Super Steve: the sword whose move a charged pellet carries
     float wind = -1.0f;        // Super Steve with Heaven's Cloud: the burst's charge, 0 to 1, or -1
+    bool  hidden = false;      // drawn as something else (Matador's slingshot), so no pellet sprite
 };
 
 std::array<Pellet, 12> g_pellets;
@@ -3119,7 +3126,8 @@ struct FloorModel {
      * Draws it with its root at x, y, z, scaled, turned yaw about the vertical. A weapon is stood
      * on its tip axis; anything else is drawn as authored.
      */
-    void Draw(float x, float y, float z, float scale, float yaw, bool point_down = false, float alpha = 1.0f) {
+    void Draw(float x, float y, float z, float scale, float yaw, bool point_down = false, float alpha = 1.0f,
+              const float *tint = nullptr, float dim = 1.0f) {
         if (!Valid() || scale <= 0.0f || alpha <= 0.0f) {
             return;
         }
@@ -3170,20 +3178,32 @@ struct FloorModel {
             TexManager.ReloadTexture(Vif1Packet, block);
         }
 
-        // Drawn see-through through the ambient light's alpha, as a character's own is.
-        float saved_ambient[4];
+        // Drawn see-through through the ambient light's alpha, as a character's own is; a tint is
+        // added over the ambient dimmed by dim, so the tint sets the hue.
+        float      saved_ambient[4];
+        const bool lit = alpha < 1.0f || tint != nullptr;
         MGGetAmbient(saved_ambient);
 
-        if (alpha < 1.0f) {
+        if (lit) {
             float ambient[4];
             std::memcpy(ambient, saved_ambient, sizeof(ambient));
-            ambient[3] = 128.0f * alpha;
+
+            if (tint != nullptr) {
+                for (int c = 0; c < 3; c++) {
+                    ambient[c] = ambient[c] * dim + tint[c];
+                }
+            }
+
+            if (alpha < 1.0f) {
+                ambient[3] = 128.0f * alpha;
+            }
+
             MGSetAmbient(ambient);
         }
 
         MGDraw(root);
 
-        if (alpha < 1.0f) {
+        if (lit) {
             MGSetAmbient(saved_ambient);
         }
 
@@ -4927,6 +4947,105 @@ void ShieldDraw() {
     g_shield_model.Draw(x, at[1] - g_shield_model.tip * scale * 0.5f, z, scale, g_shield_yaw);
 }
 
+// ── Matador's Charging Bull: the slingshot rides the charged pellet ──────────────────────────
+// Dark Cloud Expanded (Matador.cs): the charged pellet flies as a copy of the slingshot at its own
+// size, tinted orange over a dimmed base, with the pellet's own sprite hidden inside it and a
+// flickering fire glow around it. Once the pellet lands, the copy fades where it was over 6 steps.
+// Super Steve with the Matador's sphere draws his own model the same way.
+
+constexpr float kBullTint[3] = {120.0f, 45.0f, 0.0f};
+constexpr float kBullDim = 0.6f;
+constexpr int   kBullFadeSteps = 6;
+constexpr float kBullGlow[3] = {255.0f, 120.0f, 30.0f};
+constexpr float kBullGlowRadius = 7.0f;
+
+struct Bull {
+    CSHOT *shots = nullptr;
+    int    slot = -1;
+    float  pos[3] = {};
+    float  yaw = 0.0f;
+    int    fade = -1; // steps into the fade; -1 while the pellet flies
+};
+
+FloorModel g_bull_model;
+Bull       g_bull;
+
+void BullFollow() {
+    for (int axis = 0; axis < 3; axis++) {
+        g_bull.pos[axis] = g_bull.shots->pos[g_bull.slot][axis];
+    }
+
+    const float vx = g_bull.shots->vector[g_bull.slot][0];
+    const float vz = g_bull.shots->vector[g_bull.slot][2];
+
+    if (vx * vx + vz * vz > 1e-6f) {
+        g_bull.yaw = std::atan2(vx, vz);
+    }
+}
+
+void BullLaunch(CSHOT *shots, int slot) {
+    if (shots == nullptr || slot < 0 || slot >= 12) {
+        return;
+    }
+
+    if (g_bull.slot >= 0 && g_bull.fade < 0 && g_bull.slot != slot) {
+        g_pellets[g_bull.slot].hidden = false;
+    }
+
+    g_bull = {};
+    g_bull.shots = shots;
+    g_bull.slot = slot;
+
+    if (!g_bull_model.TakeWeapon(NowWeapon)) {
+        std::printf("[Matador] no weapon model to fly; the pellet keeps its sprite\n");
+        g_bull.slot = -1;
+        return;
+    }
+
+    g_pellets[slot].hidden = true;
+    BullFollow();
+    std::printf("[Matador] charged pellet %d flies as the slingshot\n", slot);
+}
+
+void BullStep() {
+    if (g_bull.slot < 0) {
+        return;
+    }
+
+    if (UserStatus == nullptr || UserStatus->cur_chara != CHARA_XIAO || !g_bull_model.Valid()) {
+        g_pellets[g_bull.slot].hidden = false;
+        g_bull = {};
+        return;
+    }
+
+    if (g_bull.fade < 0) {
+        // The pellet ended (or its slot went to a new pellet): the copy stays where it was and fades.
+        if (g_bull.shots->used[g_bull.slot] == 0 || !g_pellets[g_bull.slot].hidden) {
+            g_pellets[g_bull.slot].hidden = false;
+            g_bull.fade = 0;
+        } else {
+            BullFollow();
+        }
+    } else if (++g_bull.fade > kBullFadeSteps) {
+        g_bull = {};
+    }
+}
+
+void BullDraw() {
+    if (g_bull.slot < 0 || !g_bull_model.Valid()) {
+        return;
+    }
+
+    const float alpha = g_bull.fade < 0 ? 1.0f : 1.0f - static_cast<float>(g_bull.fade) / kBullFadeSteps;
+    g_bull_model.Draw(g_bull.pos[0], g_bull.pos[1] - g_bull_model.tip * 0.5f, g_bull.pos[2], 1.0f, g_bull.yaw, false, alpha,
+                      kBullTint, kBullDim);
+
+    if (g_bull.fade < 0) {
+        const float flicker = 0.55f + 0.2f * static_cast<float>(std::rand() % 100) / 100.0f;
+        fx::GlowDisc(g_bull.pos, kBullGlowRadius, kBullGlow, flicker);
+    }
+}
+
 /**
  * Whether monster m goes for the standing slingshot in place of Xiao, and where it is.
  */
@@ -5045,9 +5164,13 @@ void EmptySphereDetach(WEAPON_HAVE *weapon, int hole) {
 // then fades. With nothing to chase it sits and looks again every half second. It strikes at
 // once whatever it touches in flight, fades after ten seconds, and goes with Xiao or the floor.
 // Super Steve carrying the Divine Beast Title's sphere fires it too.
-// Left out against Expanded: the wings, mask, cape and glow of its baked model (this is the
-// plain town cat), the float-up leap clip (it leaps in its own leap clip), a floor probe (it walks
-// on the height Xiao stood at), and the pellet shrinking away as the cat grows on it.
+// From Expanded too: the pounce winds up and leaps in the town cat's float-up (the vertical leap of
+// gedit/e01/chara/e04c04cat.chr, 160..169, spliced into the cat's motion at 285..294 when the file
+// loads), holding that pose to the top of the arc and the fall pose after; a floor probe keeps it on
+// the real ground (three vertical casts, as a character's feet find the floor); a blue glow rides
+// its torso and shrinks as it fades; and the pellet it flies from shrinks away as it grows in.
+// Left out against Expanded: the wings, mask and cape of its baked model (this is the plain town
+// cat).
 
 constexpr int   kCatTextureBlock = 0x31;
 constexpr int   kCatFileBytes = 1536 * 1024;
@@ -5070,6 +5193,16 @@ constexpr float kCatSeek = 300.0f;
 constexpr int   kCatSitLook = kStepsPerSecond / 2;
 constexpr int   kCatLifeSteps = 10 * kStepsPerSecond;
 constexpr int   kCatFadeSteps = 14;
+constexpr float kCatFloatLaunch = 293.0f; // the float-up frame where its feet leave the ground
+constexpr int   kCatFloatMostSteps = 40;  // the wind-up gives up waiting for that frame after this
+constexpr float kCatProbeUp = 8.0f;       // the floor probe's reach above the cat
+constexpr float kCatProbeDown = 40.0f;    // and below
+constexpr float kCatProbeFront = 3.0f;    // the extra casts ahead and behind along its facing
+constexpr float kCatProbeBack = 2.0f;
+constexpr float kCatGlow[3] = {90.0f, 140.0f, 255.0f};
+constexpr float kCatGlowRadius = 8.0f;
+constexpr float kCatGlowStrength = 0.7f;
+constexpr float kCatGlowLift = 3.0f;      // above the root where the torso bones aren't found
 
 // The town cat's clips, in its own frames.
 struct CatClip {
@@ -5079,9 +5212,9 @@ struct CatClip {
     bool  loops;
 };
 
-enum CatClipNo { kCatStand, kCatReady, kCatRun, kCatLeap, kCatLand, kCatWalk, kCatSit };
+enum CatClipNo { kCatStand, kCatReady, kCatRun, kCatLeap, kCatLand, kCatWalk, kCatSit, kCatFloat };
 
-constexpr std::array<CatClip, 7> kCatClips = {{
+constexpr std::array<CatClip, 8> kCatClips = {{
     {10, 20, 0.1f, true},    // stand
     {95, 105, 0.4f, false},  // ready crouch
     {120, 136, 0.5f, true},  // run
@@ -5089,9 +5222,10 @@ constexpr std::array<CatClip, 7> kCatClips = {{
     {215, 227, 0.36f, false},// land
     {60, 80, 1.0f, true},    // walk
     {30, 40, 0.1f, true},    // sit
+    {285, 294, 0.75f, false},// float-up (spliced in from e04c04cat.chr 160..169)
 }};
 
-enum class CatPhase { None, Fly, Fall, Land, Seek, Ready, Leap, Sit, Fade };
+enum class CatPhase { None, Fly, Fall, Land, Seek, Ready, Float, Leap, Sit, Fade };
 
 struct Cat {
     CatPhase phase = CatPhase::None;
@@ -5118,6 +5252,9 @@ CDataAlloc2<1>        g_cat_alloc;
 CCharacter            g_cat_chara;
 int                   g_cat_loaded_floor = -1; // the floor the model was loaded for
 int                   g_cat_motion_no = -1;
+bool                  g_cat_float = false; // the float-up was spliced in
+CFrame               *g_cat_glow_a = nullptr; // the torso's two bones: the glow sits between them
+CFrame               *g_cat_glow_b = nullptr;
 Cat                   g_cat;
 
 /**
@@ -5139,6 +5276,39 @@ bool CatModel() {
 
         std::printf("[Expanded] Divine Beast Title cat %s (%d bytes)\n", g_cat_file_size > 0 ? "loaded" : "NOT FOUND",
                     g_cat_file_size);
+
+        // The float-up: the town cat's vertical leap from its Norune copy, spliced into the file.
+        if (g_cat_file_size > 0) {
+            std::vector<u_long128> donor(kCatFileBytes / 16);
+            char                   donor_path[] = "gedit/e01/chara/e04c04cat.chr";
+            int                    donor_size = 0;
+
+            if (LoadFileBG(donor_path, donor.data(), &donor_size) == 0 || donor_size <= 0 || donor_size > kCatFileBytes) {
+                std::printf("[Expanded] Divine Beast Title float-up: %s NOT FOUND; the cat leaps in its own leap clip\n",
+                            donor_path);
+            } else {
+                const auto *cat_bytes = reinterpret_cast<const std::uint8_t *>(g_cat_file);
+                const auto *donor_bytes = reinterpret_cast<const std::uint8_t *>(donor.data());
+                const moveset::Bytes cat(cat_bytes, cat_bytes + g_cat_file_size);
+                const moveset::Bytes from(donor_bytes, donor_bytes + donor_size);
+                moveset::Bytes           spliced;
+                std::vector<std::string> log;
+
+                if (moveset::SpliceCatFloat(cat, from, spliced, log) && spliced.size() <= kCatFileBytes) {
+                    std::memcpy(g_cat_file, spliced.data(), spliced.size());
+                    g_cat_file_size = static_cast<int>(spliced.size());
+                    g_cat_float = true;
+                }
+
+                for (const std::string &line : log) {
+                    std::printf("[Expanded] Divine Beast Title %s\n", line.c_str());
+                }
+
+                if (!g_cat_float) {
+                    std::printf("[Expanded] Divine Beast Title float-up not used; the cat leaps in its own leap clip\n");
+                }
+            }
+        }
     }
 
     if (g_cat_file_size <= 0) {
@@ -5187,6 +5357,12 @@ bool CatModel() {
     g_cat_chara.LoadPackData3(pack, cfg_name, &g_cat_alloc, kCatTextureBlock, &g_cat_alloc, 1, 0);
 
     g_cat_motion_no = g_cat_chara.motion_start[0] >= 0 ? g_cat_chara.motion_start[0] : 0;
+    char hips[] = "kosibone";
+    char spine[] = "sebone2";
+    g_cat_glow_a = g_cat_chara.frame != nullptr ? g_cat_chara.frame->SearchFrame(hips) : nullptr;
+    g_cat_glow_b = g_cat_chara.frame != nullptr ? g_cat_chara.frame->SearchFrame(spine) : nullptr;
+    std::printf("[Expanded] Divine Beast Title cat glow bones: hips %s, spine %s\n", g_cat_glow_a != nullptr ? "found" : "NOT FOUND",
+                g_cat_glow_b != nullptr ? "found" : "NOT FOUND");
     std::printf("[Expanded] Divine Beast Title cat model %s (%s, motion %d, %d of %d quads)\n",
                 g_cat_chara.frame != nullptr ? "ready" : "FAILED", cfg_name, g_cat_motion_no, g_cat_alloc.used,
                 g_cat_alloc.limit);
@@ -5265,6 +5441,54 @@ void CatStrike(int m) {
     CatFade();
 }
 
+/**
+ * The floor probe: the real ground under the cat, found as a character's feet find it. Three
+ * vertical casts, at the root and kCatProbeFront ahead / kCatProbeBack behind along its facing,
+ * each from kCatProbeUp above to kCatProbeDown below; the highest hit is the floor. Over a pit
+ * (no hit) the last floor stands.
+ */
+void CatFloor() {
+    if (NowDngMap == nullptr || WorkBuffer == nullptr) {
+        return;
+    }
+
+    WorkBuffer->used = 0;
+    auto *polys = reinterpret_cast<CCPoly *>(WorkBuffer->Alloc(0x500));
+
+    if (polys == nullptr) {
+        return;
+    }
+
+    float     at[4] = {g_cat.pos[0], g_cat.pos[1], g_cat.pos[2], 1.0f};
+    const int count = setCollisionData(NowDngMap, polys, at, 20.0f, 1.5f);
+
+    if (count <= 0) {
+        return;
+    }
+
+    const float dx = std::sin(g_cat.yaw);
+    const float dz = std::cos(g_cat.yaw);
+    const float offsets[3] = {0.0f, kCatProbeFront, -kCatProbeBack};
+    bool        found = false;
+    float       highest = 0.0f;
+
+    for (const float along : offsets) {
+        float from[4] = {g_cat.pos[0] + dx * along, g_cat.pos[1] + kCatProbeUp, g_cat.pos[2] + dz * along, 1.0f};
+        float to[4] = {from[0], g_cat.pos[1] - kCatProbeDown, from[2], 1.0f};
+        float hit[4] = {};
+
+        // Attribute 1 skipped, the characters' rule: ramps and stairs are character-only floor.
+        if (CheckHit(polys, count, from, to, hit, 1, 1) >= 0 && (!found || hit[1] > highest)) {
+            highest = hit[1];
+            found = true;
+        }
+    }
+
+    if (found) {
+        g_cat.ground = highest;
+    }
+}
+
 void CatFace(float dx, float dz) {
     if (dx * dx + dz * dz > 1e-4f) {
         g_cat.yaw = std::atan2(dx, dz);
@@ -5290,7 +5514,17 @@ bool CatLaunch(const float *world, const float *vector, int damage) {
         g_cat.vel[axis] = vector[axis] / length * kCatFlySpeed;
     }
 
-    g_cat.ground = CharaMain.pos[1];
+    // Where it will land, until the probe finds the floor: the target's height, else Xiao's.
+    g_cat.target = CatTarget();
+
+    if (g_cat.target >= 0) {
+        float at[4];
+        MonsterPosition(g_cat.target, at);
+        g_cat.ground = at[1];
+    } else {
+        g_cat.ground = CharaMain.pos[1];
+    }
+
     g_cat.damage = std::max(1, damage);
     g_cat.scale = 0.05f;
     CatFace(g_cat.vel[0], g_cat.vel[2]);
@@ -5326,6 +5560,7 @@ void CatStep() {
                 g_cat.vel[0] *= kCatAirDrag;
                 g_cat.vel[2] *= kCatAirDrag;
                 g_cat.vel[1] -= kCatFallGravity;
+                CatFloor();
             }
 
             for (int axis = 0; axis < 3; axis++) {
@@ -5402,6 +5637,8 @@ void CatStep() {
 
             g_cat.pos[0] += dx / distance * kCatWalkSpeed;
             g_cat.pos[2] += dz / distance * kCatWalkSpeed;
+            CatFloor();
+            g_cat.pos[1] = g_cat.ground;
             CatPlay(kCatWalk);
             break;
         }
@@ -5418,12 +5655,44 @@ void CatStep() {
             CatFace(at[0] - g_cat.pos[0], at[2] - g_cat.pos[2]);
 
             if (g_cat.steps >= kCatReadySteps) {
+                // The float-up's wind-up first, where it was spliced in; else straight into the leap.
+                if (g_cat_float) {
+                    g_cat.phase = CatPhase::Float;
+                    g_cat.steps = 0;
+                    CatPlay(kCatFloat);
+                    break;
+                }
+
                 g_cat.phase = CatPhase::Leap;
                 g_cat.steps = 0;
                 std::memcpy(g_cat.from, g_cat.pos, sizeof(g_cat.from));
                 AimAt(g_cat.target, g_cat.pos, at);
                 std::memcpy(g_cat.to, at, sizeof(g_cat.to));
                 CatPlay(kCatLeap);
+            }
+
+            break;
+        }
+
+        case CatPhase::Float: {
+            // Turning to the target through the wind-up; the jump goes the moment its feet leave
+            // the ground, holding the float-up pose (a play-once clip holds its end) to the top.
+            if (!ActiveMonster(g_cat.target)) {
+                g_cat.phase = CatPhase::Seek;
+                g_cat.steps = 0;
+                break;
+            }
+
+            float at[4];
+            MonsterPosition(g_cat.target, at);
+            CatFace(at[0] - g_cat.pos[0], at[2] - g_cat.pos[2]);
+
+            if (g_cat_chara.motion_type.state.time >= kCatFloatLaunch || g_cat.steps >= kCatFloatMostSteps) {
+                g_cat.phase = CatPhase::Leap;
+                g_cat.steps = 0;
+                std::memcpy(g_cat.from, g_cat.pos, sizeof(g_cat.from));
+                AimAt(g_cat.target, g_cat.pos, at);
+                std::memcpy(g_cat.to, at, sizeof(g_cat.to));
             }
 
             break;
@@ -5439,6 +5708,11 @@ void CatStep() {
 
             const float t = std::min(1.0f, static_cast<float>(g_cat.steps) / kCatLeapSteps);
 
+            // After the float-up: its pose to the top of the arc, the fall pose after.
+            if (g_cat_float && t >= 0.5f) {
+                CatPlay(kCatLeap);
+            }
+
             for (int axis = 0; axis < 3; axis++) {
                 g_cat.pos[axis] = g_cat.from[axis] + (g_cat.to[axis] - g_cat.from[axis]) * t;
             }
@@ -5449,6 +5723,7 @@ void CatStep() {
             if (ActiveMonster(g_cat.target) && (t >= 1.0f || InsideMonster(g_cat.target, g_cat.pos, kCatTouch))) {
                 CatStrike(g_cat.target);
             } else if (t >= 1.0f) {
+                CatFloor();
                 g_cat.pos[1] = std::max(g_cat.ground, g_cat.pos[1]);
                 g_cat.phase = CatPhase::Land;
                 g_cat.steps = 0;
@@ -5484,6 +5759,36 @@ void CatDraw() {
     TexManager.ReloadTexture(Vif1Packet, kCatTextureBlock);
     g_cat_chara.Step();
     g_cat_chara.Draw();
+
+    // The glow on its torso, between the hips and the upper spine, shrinking as it fades.
+    const float fading =
+        g_cat.phase == CatPhase::Fade ? std::max(0.0f, 1.0f - static_cast<float>(g_cat.steps) / kCatFadeSteps) : 1.0f;
+
+    if (fading > 0.0f) {
+        float glow[4] = {g_cat.pos[0], g_cat.pos[1] + kCatGlowLift * size, g_cat.pos[2], 1.0f};
+
+        if (g_cat_glow_a != nullptr && g_cat_glow_b != nullptr) {
+            float origin[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            float a[4];
+            float b[4];
+            g_cat_glow_a->GetWorldPosition(a, origin);
+            g_cat_glow_b->GetWorldPosition(b, origin);
+
+            for (int axis = 0; axis < 3; axis++) {
+                glow[axis] = 0.5f * (a[axis] + b[axis]);
+            }
+        }
+
+        fx::GlowDisc(glow, kCatGlowRadius * size * fading, kCatGlow, kCatGlowStrength * fading);
+    }
+
+    // The pellet it flies from, shrinking away as the cat grows in.
+    if (g_cat.phase == CatPhase::Fly && g_cat.scale < 1.0f && NowWeaponHave != nullptr) {
+        const int cell = std::max(PelletSpriteItem(NowWeaponHave->item_no) - 300, 0);
+        float     at[4] = {g_cat.pos[0], g_cat.pos[1], g_cat.pos[2], 1.0f};
+        char      sheet[] = "basefx01";
+        set3DCellModel(at, sheet, 1.0f - g_cat.scale, (cell % 4) << 5, (cell / 4) << 5, 32, 32, 128);
+    }
 }
 
 } // namespace
@@ -5837,6 +6142,12 @@ void SphereIconDraw(int alpha) {
 }
 
 int PelletSpriteItem(int item_no) {
+    // Double Impact: every pellet is the Steel Slingshot's single stone, so the pair reads as two
+    // stones (Expanded's DoubleImpact.cs, Mailbox.PelletSpriteId).
+    if (item_no == ITEM_WEAPON_DOUBLE_IMPACT) {
+        return ITEM_WEAPON_STEEL_SLINGSHOT;
+    }
+
     if (item_no != ITEM_WEAPON_SUPER_STEVE) {
         return item_no;
     }
@@ -5851,6 +6162,10 @@ int PelletSpriteItem(int item_no) {
         if (slingshot) {
             std::printf("[SuperSteve] pellet sprite: the sphere weapon's (item %d)\n", sphere);
         }
+    }
+
+    if (sphere == ITEM_WEAPON_DOUBLE_IMPACT) {
+        return ITEM_WEAPON_STEEL_SLINGSHOT; // its sphere brings the stones too
     }
 
     return slingshot ? sphere : item_no;
@@ -6193,6 +6508,7 @@ void DungeonStep() {
     TunaStep();
     PockleStep();
     CatStep();
+    BullStep();
     GraceStep();
     fx::Step(); // Dark Cloud Expanded: the effects' models, light and tints.
 }
@@ -7288,6 +7604,7 @@ bool XiaoShot(CSHOT *shots, const float *world, const float *vector, int damage)
         if (slot >= 0) {
             g_pellets[slot].kick_back = kBullKickBack;
             g_pellets[slot].crush = true;
+            BullLaunch(shots, slot);
         }
 
         return true;
@@ -7368,6 +7685,10 @@ void OnPelletSpawned(int slot) {
             g_pellets[slot].kick_back = kSphereKickBack;
         }
     }
+}
+
+bool PelletHidden(int slot) {
+    return slot >= 0 && slot < 12 && g_pellets[slot].hidden;
 }
 
 bool PelletDeparts(CSHOT *shots, int slot) {
@@ -8063,6 +8384,18 @@ void GraceStep() {
 
             SndSePlay(SE_CHARA_RECOVER, -1, 0);
             setUnitAmbientAnime(60.0f, 1.0f, 110.0f, 110.0f, 110.0f);
+        } else {
+            // The Angel Gear's moment: the golden character-change burst, armed as the character
+            // change arms it (movechara.cpp, GAME_TASK_CHARA_CHANGED), with the change jingle (SE 0xF
+            // through the sequencer, 90 frames) and a warm gold-white flash (Expanded's AngelShooter.cs).
+            NewChangeFx.motion_no = 0;
+            NewChangeFx.motion_flags = 6;
+            NewChangeFx.motion_speed = -1.0f;
+            NewChangeFx.motion_type.state.time = 1.0f;
+            NewChangeFxFlag = 1;
+            SndSeSeqPlayStop(0xF, 90, 0);
+            setUnitAmbientAnime(60.0f, 1.0f, 130.0f, 114.0f, 75.0f);
+            std::printf("[AngelGear] guard start: the change burst and jingle\n");
         }
     }
 
@@ -8329,6 +8662,7 @@ void ColumnDraw() {
     JudgementDraw(); // Dark Cloud Expanded: Big Bang's and the Sword of Zeus's judgement blade.
     ShieldDraw();
     CatDraw(); // Dark Cloud Expanded: the Divine Beast Title's cat.
+    BullDraw(); // Dark Cloud Expanded: the Matador's slingshot riding its charged pellet.
 }
 
 void OnHealCycle() {

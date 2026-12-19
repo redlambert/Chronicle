@@ -36,6 +36,7 @@
 #include "sound.hpp"
 #include "text/caption_text.hpp"
 #include "texture.hpp"
+#include "quest/enhanced.hpp"
 #include "ui/menu_pointer.hpp"
 #include "userstatus.hpp"
 
@@ -2778,6 +2779,10 @@ int InitMenuSave(int mode, int block_no, u_long128 *buffer) {
             break;
         case SAVE_MENU_MODE_ENDING:
         case SAVE_MENU_MODE_ENDING_NO_CLEAR:
+            if (SaveMenu.mode == SAVE_MENU_MODE_ENDING) {
+                dc::quest::EnhancedGameCleared();
+            }
+
             GameClearWord() = SaveMenu.mode == SAVE_MENU_MODE_ENDING;
             printf("SaveData clear flag = %d\n", GameClearWord());
             GameClearFlag = SaveMenu.mode == SAVE_MENU_MODE_ENDING;

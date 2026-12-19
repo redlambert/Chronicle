@@ -59,6 +59,12 @@ bool EnhancedFountainsOff();
 bool EnhancedMayorOpen();
 
 /**
+ * The ending's save menu has opened on a cleared game: from then on this save gets the Mayor's
+ * "Dark Genie has been defeated" line (Enhanced's game-cleared flag, kept in quests.json).
+ */
+void EnhancedGameCleared();
+
+/**
  * The most water (ten to a drop) a Gourd may be used below: 90, or 110 once the Mayor's bonus
  * quests are open, so the gauge reaches 12 drops.
  */

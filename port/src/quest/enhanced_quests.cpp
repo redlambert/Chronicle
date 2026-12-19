@@ -10,6 +10,8 @@
 #include "btactstatus.hpp"
 #include "dngstatusdata.hpp"
 #include "dun/gameloop.hpp"
+#include "edit.hpp"
+#include "editloop.hpp"
 #include "expanded_weapons.hpp"
 #include "itemdata.hpp"
 #include "localize/localize.hpp"
@@ -265,6 +267,78 @@ void TalkHunt(Scene &scene, const Hunter &hunter) {
     }
 }
 
+// ── Alec's rule: a quest giver waits until they're taken care of ─────────────────────────────
+// In the four towns you rebuild, "Any quests for me?" shows only once the villager's house has all
+// its parts in and their outdoor wish is met (the game's own test for the wish, which it only counts
+// for a house with every part in). A villager whose house has no wish waits for the house to be
+// complete; one with no house waits for nothing. Locked in the first time it's true (kept per save,
+// "cared_<quest>"), so moving the house later doesn't take the quest away. Brownboo and Yellow
+// Drops are never rebuilt, so their quests keep their own unlocks.
+
+// The plots that carry a villager's wish, as each town's request check sets them
+// (editground.cpp: NornRequest, MatatagiRequest, QueensRequest, MuskaRequest).
+bool PlotHasWish(int town, int plot) {
+    switch (town) {
+        case kNorune:
+            return plot >= 0 && plot <= 7;
+        case kMatataki:
+            return (plot >= 0 && plot <= 7) || plot == 14 || plot == 16;
+        case kQueens:
+            return plot >= 0 && plot <= 9;
+        case kMuska:
+            return (plot >= 0 && plot <= 7) || plot == 10;
+        default:
+            return false;
+    }
+}
+
+// The house plot of the town's villager whose model has this code ("01" for p01a): -1 for one with
+// no house, -2 where the town's villagers aren't loaded (the player is elsewhere) or none matches.
+int VillagerPlot(int town, std::string_view code) {
+    if (NowEditMap != town || EdEventInfo.villagers == nullptr) {
+        return -2;
+    }
+
+    for (int i = 0; i < 16; i++) {
+        const VILLAGER_INFO &villager = EdEventInfo.villagers[i];
+        const std::string_view name(villager.name);
+
+        if (name.size() >= 3 && name.substr(1, 2) == code) {
+            return villager.character_no < 0 ? -1 : villager.character_no;
+        }
+    }
+
+    return -2;
+}
+
+Condition TakenCareOf(std::string_view quest_id, int town, std::string_view code) {
+    if (town != kNorune && town != kMatataki && town != kQueens && town != kMuska) {
+        return Always();
+    }
+
+    return [flag = "cared_" + std::string(quest_id), town, code = std::string(code)](const Context &ctx) {
+        if (Flag(flag) != 0) {
+            return true;
+        }
+
+        const int plot = VillagerPlot(town, code);
+        bool      cared = false;
+
+        if (plot == -1) {
+            cared = true;
+        } else if (plot >= 0) {
+            cared = PlotHasWish(town, plot) ? ctx.Game().RequestMet(town, plot) : ctx.Game().PartComplete(town, plot);
+        }
+
+        if (cared) {
+            SetFlag(flag, 1);
+            std::println("[Quests] {}: villager taken care of (plot {}), quest unlocked", flag, plot);
+        }
+
+        return cared;
+    };
+}
+
 Definition HuntQuest(const Hunter &hunter) {
     const NpcMatch npc = Villager(hunter.map_no, hunter.model_code);
     const SceneFn  talk = Logged(hunter.id, [&hunter](Scene &scene) { TalkHunt(scene, hunter); });
@@ -272,7 +346,7 @@ Definition HuntQuest(const Hunter &hunter) {
     return Builder(std::string(hunter.id))
         .Stages({"new", "idle", "active", "done"})
         .AfterFirstTalk()
-        .Option(npc, OnOffer({"new", "idle"}), kAskQuest, talk)
+        .Option(npc, All({OnOffer({"new", "idle"}), TakenCareOf(hunter.id, hunter.map_no, hunter.model_code)}), kAskQuest, talk)
         .Option(npc, UnderWay({"active", "done"}), kAboutQuest, talk)
         .Build();
 }
@@ -546,7 +620,8 @@ Definition FishingQuest(const Angler &angler) {
     return Builder(std::string(angler.id))
         .Stages({"new", "idle", "active", "done"})
         .AfterFirstTalk()
-        .Option(npc, All({OnOffer({"new", "idle"}), has_rod}), kAskQuest, talk)
+        .Option(npc, All({OnOffer({"new", "idle"}), has_rod, TakenCareOf(angler.id, angler.town, angler.model_code)}), kAskQuest,
+                talk)
         .Option(npc, UnderWay({"active", "done"}), kAboutQuest, talk)
         .Build();
 }
@@ -656,7 +731,8 @@ Definition RumourQuest(const Rumour &rumour) {
     return Builder(std::string(rumour.id))
         .Stages({"new", "told", "found"})
         .AfterFirstTalk()
-        .Option(rumour.npc, OnOffer({"new"}), kAskQuest, talk)
+        .Option(rumour.npc, All({OnOffer({"new"}), TakenCareOf(rumour.id, rumour.npc.map_no, rumour.npc.model_code)}), kAskQuest,
+                talk)
         .Option(rumour.npc, UnderWay({"told"}), kAboutQuest, talk)
         .Build();
 }
@@ -833,6 +909,10 @@ constexpr int   kBonusLife = 250;
 constexpr int   kBonusDefense = 99;
 constexpr float kBonusWater = 120.0f;
 
+// Before Norune is at 100% he offers nothing (see the Mayor's registration). After it, his "not yet"
+// line follows the story: Chronicle 2 held, the game cleared (Enhanced's flag), a 3rd character in
+// the party (Goro; Alec's pick, since Enhanced's own "mid-journey" check is an unnamed address), or
+// "come back when you're more experienced".
 constexpr Text kMayorEarly = {"quest.enhanced.mayor.early",
                               "I might have some quests for you later.{page}"
                               "But for now, come back when you're more experienced."};
@@ -957,9 +1037,10 @@ void TalkMayor(Scene &scene) {
             scene.SetStage("open");
         } else if (scene.Game().HasItemAnywhere(ITEM_WEAPON_CHRONICLE2)) {
             scene.Say(kMayorShaft);
-        } else if (scene.Game().DeepestFloor(kDemonShaft) >= 0) {
+        } else if (Flag("game_cleared") != 0) {
+            // Enhanced's own game-cleared flag: set as the ending's save menu opens, kept with this save.
             scene.Say(kMayorGenie);
-        } else if (scene.Game().PartySize() >= 2) {
+        } else if (scene.Game().PartySize() >= 3) {
             scene.Say(kMayorJourney);
         } else {
             scene.Say(kMayorEarly);
@@ -1530,6 +1611,11 @@ bool EnhancedMayorOpen() {
     return MayorOpen();
 }
 
+void EnhancedGameCleared() {
+    SetFlag("game_cleared", 1);
+    std::println("[Mayor] game cleared: the Dark Genie line is on for this save");
+}
+
 float EnhancedGourdLimit() {
     return MayorOpen() ? kBonusWater - 10.0f : 90.0f;
 }
@@ -1578,10 +1664,17 @@ void RegisterEnhancedQuests() {
     // The Mayor's own words stay behind "Talk" (they hand out Norune's supplies). Locked, his line
     // gives his "not yet" words.
     const SceneFn mayor = Logged(kMayorId, TalkMayor);
+    // Alec's rule: the Mayor offers nothing until Norune is at 100%, i.e. Norune's own completion
+    // event (played once every villager's request is met) has been seen. The game keeps that in the
+    // save (SV_GEORAMA_DATA::request_event_flag), so it stays even if a request is undone later.
+    const Condition norune_done = [](const Context &) {
+        const SV_GEORAMA_DATA *norune = SaveData != nullptr ? SaveData->GetGrdData(kNorune) : nullptr;
+        return norune != nullptr && norune->request_event_flag != 0;
+    };
     Register(Builder(std::string(kMayorId))
                  .Stages({"locked", "open", "active", "cleared", "finished"})
                  .AfterFirstTalk()
-                 .Option(NoruneMayor(), OnOffer({"locked", "open"}), kAskQuest, mayor)
+                 .Option(NoruneMayor(), All({OnOffer({"locked", "open"}), norune_done}), kAskQuest, mayor)
                  .Option(NoruneMayor(), UnderWay({"active", "cleared"}), kAboutQuest, mayor)
                  .Build());
     // Mint gives the Saving Book again if it's lost, so her line comes back for that.
