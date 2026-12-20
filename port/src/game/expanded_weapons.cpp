@@ -2530,7 +2530,6 @@ constexpr float kPockleLeftBehind = 300.0f;
 constexpr float kPockleSeek = 300.0f;
 constexpr float kPockleBeside = 18.0f;
 constexpr float kPockleAhead = 20.0f;
-constexpr int   kPockleModelRoom = 384 * 1024 / 16; // quads the floor's model buffer must have left
 
 struct Pockle {
     int  monster = -1;  // its slot on the floor, or -1
@@ -2876,55 +2875,22 @@ void PockleReset() {
  * The floor's kind slot holding this pockle, loading it into a free one the first time it comes
  * on the floor. -1 when there is no room.
  */
-/**
- * A pockle kind already loaded on the floor (the floor's own pockles, or one summoned before), for
- * when there's no room to load the one picked. -1 when the floor has none.
- */
-int LoadedPockleSlot() {
-    CMonstorUnit &unit = *NowMonstorUnit;
-
-    for (const int kind : kPockleKinds) {
-        for (int slot = 0; slot < unit.model_count && slot < 9; slot++) {
-            if (unit.model[slot].name_no == MonstorTable[kind].name_no && unit.script_data[slot] != nullptr) {
-                return slot;
-            }
-        }
-    }
-
-    return -1;
-}
+// The pockle's own kind slot (CMonstorUnit's 10th, never counted in model_count) and its own model
+// memory, so the summon never needs room from the floor: Expanded runs it on a private monster
+// manager for the same reason. Reloaded per floor, since the floor's load replaces the monsters'
+// textures.
+constexpr int kPockleOwnSlot = 9;
+constexpr int kPockleStoreBytes = 2 * 1024 * 1024; // well over a pockle kind's model, motions and script (the allocator stops the game past its limit)
+alignas(64) std::array<u_char, kPockleStoreBytes> g_pockle_store{};
+CDataAlloc2<1>                                   g_pockle_alloc(-1);
+int                                              g_pockle_loaded_kind = -1;
 
 int PockleKindSlot(int kind) {
-    CMonstorUnit        &unit = *NowMonstorUnit;
-    MONSTOR_MODEL       &description = MonstorTable[kind];
+    CMonstorUnit  &unit = *NowMonstorUnit;
+    MONSTOR_MODEL &description = MonstorTable[kind];
 
-    for (int slot = 0; slot < unit.model_count && slot < 9; slot++) {
-        if (unit.model[slot].name_no == description.name_no && unit.script_data[slot] != nullptr) {
-            return slot;
-        }
-    }
-
-    // No room to load the one picked: a pockle already on the floor comes instead.
-    const bool no_kind_slot = unit.model_count >= 9;
-    const bool no_buffer = MonstorModelBuffer.limit > 0 && MonstorModelBuffer.limit - MonstorModelBuffer.used < kPockleModelRoom;
-
-    if (no_kind_slot || no_buffer) {
-        const int loaded = LoadedPockleSlot();
-
-        if (loaded >= 0) {
-            std::printf("[Expanded] Pocklekul: %s; the pockle already on this floor (slot %d) comes instead\n",
-                        no_kind_slot ? "no free monster kind slot" : "the model buffer is full", loaded);
-            return loaded;
-        }
-
-        if (no_kind_slot) {
-            std::printf("[Expanded] Pocklekul: no free monster kind slot on this floor (all 9 kinds used, none a pockle)\n");
-        } else {
-            std::printf("[Expanded] Pocklekul: the floor's model buffer is full (%d of %d), and no pockle on the floor\n",
-                        MonstorModelBuffer.used, MonstorModelBuffer.limit);
-        }
-
-        return -1;
+    if (g_pockle_loaded_kind == kind && unit.script_data[kPockleOwnSlot] != nullptr) {
+        return kPockleOwnSlot;
     }
 
     // Loaded without its shots: a monster's shots only ever strike the party.
@@ -2932,22 +2898,31 @@ int PockleKindSlot(int kind) {
     description.shot_effect[0] = -1;
     description.shot_effect[1] = -1;
 
-    const int slot = unit.model_count;
+    g_pockle_alloc.base = g_pockle_store.data();
+    g_pockle_alloc.buffer = g_pockle_store.data();
+    g_pockle_alloc.limit = kPockleStoreBytes / 16;
+    g_pockle_alloc.used = 0;
+    unit.script_data[kPockleOwnSlot] = nullptr;
+
+    const int floor_kinds = unit.model_count;
     g_quiet_load = true;
-    unit.SetupBaseModel(slot, kind, 0x26, &MonstorModelBuffer);
+    unit.SetupBaseModel(kPockleOwnSlot, kind, 0x26, &g_pockle_alloc);
     g_quiet_load = false;
+    unit.model_count = floor_kinds; // the floor's count of kinds stays its own
 
     description.shot_effect[0] = shots[0];
     description.shot_effect[1] = shots[1];
 
-    if (unit.model_count != slot + 1 || unit.script_data[slot] == nullptr) {
+    if (unit.script_data[kPockleOwnSlot] == nullptr) {
+        g_pockle_loaded_kind = -1;
         std::printf("[Expanded] Pocklekul: kind %d did not load\n", kind);
         return -1;
     }
 
-    std::printf("[Expanded] Pocklekul: kind %d loaded into slot %d (model buffer %d of %d)\n", kind, slot,
-                MonstorModelBuffer.used, MonstorModelBuffer.limit);
-    return slot;
+    g_pockle_loaded_kind = kind;
+    std::printf("[Expanded] Pocklekul: kind %d loaded into its own slot %d (its own memory: %d of %d)\n", kind, kPockleOwnSlot,
+                g_pockle_alloc.used, g_pockle_alloc.limit);
+    return kPockleOwnSlot;
 }
 
 bool PockleSlotKept(const CMonstorUnit &unit) {
@@ -8543,6 +8518,7 @@ void OnMonstersLoading() {
     g_stolen.Drop();
     g_breath.Drop();
     g_pellets = {};
+    g_pockle_loaded_kind = -1; // the floor's load replaces the textures the pockle's slot drew with
 }
 
 int FavourCircle(int kind) {

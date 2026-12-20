@@ -302,9 +302,11 @@ public:
     s32                   requested_event;  /**< Event a monster's script asked to run, or -1. */
     s32                   paused;           /**< Nonzero while the monsters are paused; their motions restart when play resumes. */
     s32                   unk_09C;
-    CMonstorChara         base_chara[9];   /**< Characters loaded for each kind of monster on the floor. */
-    MONSTOR_MODEL         model[9];        /**< Parameters of each kind of monster on the floor. */
-    char                 *script_data[9];  /**< Script of each kind of monster on the floor. */
+    // Dark Cloud Expanded: a 10th kind slot past the floor's 9, used only by the Pocklekul's
+    // summoned pockle (model_count never counts it, so the floor's spawner never picks it).
+    CMonstorChara         base_chara[10];  /**< Characters loaded for each kind of monster on the floor. */
+    MONSTOR_MODEL         model[10];       /**< Parameters of each kind of monster on the floor. */
+    char                 *script_data[10]; /**< Script of each kind of monster on the floor. */
     MONSTOR               monster[16];     /**< What each monster of the floor is doing. */
     CMonstorChara         chara[16];       /**< The characters each monster draws with. */
     CRunScript            interpreter[16]; /**< Script interpreter of each monster. */
