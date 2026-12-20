@@ -673,6 +673,11 @@ void CMonstorUnit::ArrangementPos(CDungeonMap *map, int count, int model_no, int
                             }
                         }
 
+                        // Dark Cloud Expanded: the last free slot is kept for the Pocklekul's pockle.
+                        if (expanded::KeepPockleSlot(*this)) {
+                            break;
+                        }
+
                         SetupViewMonstor(selected, position, -1);
                         placed = true;
                     }
@@ -810,13 +815,12 @@ void CMonstorUnit::DrawMonstor() {
             character->TextureAnime(42);
             PalletSet();
 
-            if (paused != 0 || monster[i].stop_timer > 0) {
-                chara[i][0].SetMotion(chara[i][0].motion_no, 1);
+            // Dark Cloud Expanded: an enemy blinded by the Sun Sword cowers in its guard loop and
+            // lowers it as the blindness ends, instead of freezing.
+            const bool cowering = paused == 0 && monster[i].stop_timer > 0 && expanded::CowerMotion(i, chara[i][0]);
 
-                // Dark Cloud Expanded: an enemy blinded by the Sun Sword cowers in its guard.
-                if (paused == 0) {
-                    expanded::CowerMotion(i, chara[i][0]);
-                }
+            if ((paused != 0 || monster[i].stop_timer > 0) && !cowering) {
+                chara[i][0].SetMotion(chara[i][0].motion_no, 1);
 
                 for (int j = 0; j < monster[i].attachment_count; j++) {
                     if (chara[i][j + 1].frame != nullptr) {

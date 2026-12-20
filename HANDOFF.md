@@ -1,42 +1,31 @@
-# Handoff: quest unlocks and weapon looks (zip 21, Dec 19 2026)
+# Handoff: partials matched to the mods (zip 22, Dec 20 2026)
 
-Zip: chronicle-unlocks-and-looks.zip. Untested, and not compiled in the chat workspace (the game headers need Kazarov's generated SDK headers); the GitHub Actions build is the first compile. port/src/game/town_moveset.cpp did pass a clang syntax check.
+Zip: chronicle-partials-matched.zip. Untested and not compiled in the chat workspace (the game headers need Kazarov's generated SDK headers); the GitHub Actions build is the first compile. Zip 21 (quest unlocks and weapon looks) is already on the fork.
 
 ## Alec's decisions in this chat
-- Quest content only (not gameplay) waits for the second area: a quest giver in Norune, Matataki, Queens or Muska Lacka offers "Any quests for me?" only once they're taken care of (house parts all in AND outdoor wish met), locked in the first time
-- Brownboo and Yellow Drops keep their unlocks: Pickle, Mint, the Demon Shaft rumour (only the tower hint until the Demon Shaft has been entered), the crystal puzzle
-- The Mayor's "Any quests for me?" shows only once Norune is at 100% (Norune's completion event seen). After that his not-yet lines follow the story: Chronicle 2 held, game cleared, 3 or more characters, else "come back when you're more experienced"
-- His Dark Genie line is on the moment the game is cleared, not when the Demon Shaft is entered
-- Spirit Beast: only the float-up, floor probe, glow and pellet shrink; the wings, mask and cape are held off
-- He is starting a new game for the playthrough, so quests already under way on an old save don't matter
+- Of the "Done, partial" rows that are obviously different from the mods, these were picked to match: Confuse ABS, Pockle Call's slot (keep slots free rather than a private monster manager), Sun Sword's blinded enemies, Super Steve's wind burst
+- Minibosses keep taking status hits like their species, on purpose: Expanded's immunity is an accident of its stat write, and Alec prefers the non-bug version
+- Not picked (still open): the pockle's thrown shots, the shared torch-flame sprite for Sun Sword / Matador / the cat (would need the floor's torch textures and a palette tint per weapon), Matador's launch pose
+- Chronicle's own quests (the Mayor's supplies, Carl's slingshot) stay as they are
+- SELECT opens the dungeon character ring; D-pad Up is the element picker. Both mods keep character switching on SELECT too
 
 ## Changes
-- port/src/quest/enhanced_quests.cpp
-  - `TakenCareOf(quest_id, town, model_code)`: finds the villager in `EdEventInfo.villagers` by model code (same match as the framework), takes their house plot (`character_no`); taken care of = `RequestMet(town, plot)` where the plot has a wish, else `PartComplete(town, plot)`; no house (-1) = nothing to wait for. Locked in with the flag `cared_<quest id>` in the "enhanced" progress (quests.json). Only checked in the town itself (`NowEditMap`). Added to hunts, fishing quests and rumours (Brownboo's falls through to `Always()`)
-  - `PlotHasWish`: the wish plots per town, read off editground.cpp's request checks: Norune 0-7, Matataki 0-7, 14, 16, Queens 0-9, Muska Lacka 0-7, 10
-  - Mayor: option gated on `SV_GEORAMA_DATA::request_event_flag` of Norune (the same int editloop.cpp reads as `complete_event_seen`, set by the completion event 0x83 that plays when every request is met). Journey line at `PartySize() >= 3`. Dark Genie line on `Flag("game_cleared")`
-  - `EnhancedGameCleared()` sets `game_cleared` (console `[Mayor] game cleared`)
-- port/src/quest/enhanced.hpp: `EnhancedGameCleared()` declared
-- port/src/game/memcard.cpp: the ending's save menu (`SAVE_MENU_MODE_ENDING`) calls `dc::quest::EnhancedGameCleared()` before the save is written, so the flag lands in that save's quests.json
 - port/src/game/expanded_weapons.cpp
-  - `PelletSpriteItem`: Double Impact (and its sphere on Super Steve) draws the Steel Slingshot's cell
-  - `GraceStep`: Angel Gear guard start arms `NewChangeFx` (as movechara.cpp's GAME_TASK_CHARA_CHANGED does), plays SE 0xF through `SndSeSeqPlayStop(0xF, 90, 0)`, flash `setUnitAmbientAnime(60, 1, 130, 114, 75)`; console `[AngelGear]`
-  - Matador: `Pellet::hidden`, `BullLaunch/BullStep/BullDraw`; `FloorModel::Draw` takes an optional tint and dim (ambient = ambient x dim + tint). Console `[Matador]`
-  - Cat: float-up splice at file load (`moveset::SpliceCatFloat`), clip `kCatFloat` {285, 294, 0.75}, phase `Float` between Ready and Leap (jump at motion frame 293 or after 40 steps), the float pose held to t = 0.5 of the leap then the leap clip; `CatFloor()` probe (setCollisionData + three CheckHit casts, mode 1) in Fall, Seek and the leap's landing; launch ground = target's height else Xiao's; glow via `fx::GlowDisc` between frames "kosibone" and "sebone2" (console says whether they were found; falls back to 3 units above the root); pellet sprite drawn shrinking at the cat while it grows in
-- port/include/game/expanded_weapons.hpp: `PelletHidden(slot)`
-- port/src/game/shot_effect.cpp: `CSHOT::draw` skips hidden pellets
-- port/src/game/town_moveset.cpp, port/include/game/town_moveset.hpp: `SpliceCatFloat(cat, donor, out, log)`: boundary keys at 160 and 169 on every donor track (SampleTrack), then `SpliceByJoint` 160..169 into 285..294; logs tracks written, joints missing, and whether the cat already had keys there
-- PORT_CHECKLIST.md: rows for Double Impact, Matador, Spirit Beast, Angel Shooter, Quest talk menus and the Mayor; counts and order of work
+  - Sun Sword: `CowerMotion` now returns whether it set the motion. Steps per monster: Enter (guard loop from its first key), Hold (loop plays while stopped), Lower (return clip once, flags 2|4, stop_timer held at 2 until `motion_state == 3`). Return clip = loop + 1, none for e31a, e69a, e86a (from Expanded's GameData/EnemyGuardMotions.cs; c21a 22 -> 23 fits the rule)
+  - Pockle Call: `LoadedPockleSlot()` falls back to a pockle kind already on the floor when there's no kind slot or model buffer room; `PockleSlotKept()` (public `KeepPockleSlot()`) keeps the last free monster slot while `PockleSummoner() >= 0` and no pockle stands
+  - Heaven's Cloud wind burst (`CloudWind`): the summon smoke is replaced by `MasekiEffect[3]` (the thrown Wind Gem's resident effect) set at the impact, `SetDmg(0)` and `SetLifeTime(1)` so it never hit-tests (life_time is decremented before the hit check in shot_effect.cpp); the burst's own hits are unchanged. Console `[HeavensCloud]` if the gem effect has no free slot
+- port/include/game/expanded_weapons.hpp: `CowerMotion` returns bool; `KeepPockleSlot(const CMonstorUnit &)`
+- port/src/game/monstorunit.cpp: `DrawMonstor` skips the stop freeze for a cowering monster; the floor spawner (`SetupMonstor`'s placement loop) stops placing when `KeepPockleSlot` says so
+- PORT_CHECKLIST.md: Confuse and Secret Armlet moved to Done (both checked against the code: friendly-fire hits have owner -1, so a kill credits nobody; Expanded's favoured Rage circle slows enemies too); rows updated for Sun Sword, Pockle Call, Super Steve, Miniboss scaling; counts 120 done, 25 partial
 
-## Unverified (from code reading only)
-- That the s86 cat and e04c04cat share joint names (the splice logs it)
-- That the cat's torso bones are named "kosibone" and "sebone2" in the s86 file (Expanded renames them cat_kosibone / cat_sebone2 in its own pack; the console logs found or not)
-- The Matador tint numbers come from Expanded's ambient add; the port's ambient scale may differ
-- `request_event_flag` being set by the completion event's script (inferred: editloop.cpp would otherwise replay the event every time Georama mode closes)
+## Unverified (code reading only)
+- That each species' guard loop clip loops by itself with motion flags 0 (the game's default for a clip without flag 2)
+- That the Wind Gem effect plays its look with its hits switched off by `SetLifeTime(1)`; its own phase sounds may play with the Wind Gem sound
+- The floor spawner change only covers the placement loop in monstorunit.cpp; scripted spawns (btsysscript.cpp) are left alone on purpose
 
 ## Still open from before
 - Miniboss hue turn: grey and dark enemies barely change; waiting on Alec's pick
 - Paused: the floating-ember floor shadow
 - Alec was weighing whether the miniboss rate is too high; no change
-- The Mayor's Enhanced "mid-journey" address 0x21CE702A is unmapped; Alec chose 3 characters instead
-- Spirit Beast wings, mask and cape: held off. Expanded builds them into a new cat model (CatWingGraft.cs, CatCapeBake.cs, CatMaskBake.cs, ~2,000 lines); its wing and cape textures are flat colours it makes itself and its mask shape is drawn by code, which conflicts with Alec's no-generated-textures rule, so ask him before any of it
+- Spirit Beast wings, mask and cape: held off; ask Alec before any of it (Expanded's textures for them are generated, against his rule)
+- Zip 21's unverified items: the cat float-up splice (joint names), the cat glow bones (kosibone / sebone2), Matador's tint scale

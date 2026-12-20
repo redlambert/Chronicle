@@ -450,6 +450,12 @@ bool PelletDeparts(CSHOT *shots, int slot);
 bool PelletHidden(int slot);
 
 /**
+ * Dark Cloud Expanded's Pocklekul: whether the floor's own spawner leaves this spawn out, keeping
+ * the last free monster slot for a summoned pockle while the Pocklekul is in hand.
+ */
+bool KeepPockleSlot(const CMonstorUnit &unit);
+
+/**
  * A pellet has just planted its hit and ended, on a monster or not: the charged pellets' kick
  * and guard pass, and the ricochet.
  */
@@ -626,10 +632,11 @@ void DecoyDraw(const float *scene_ambient);
 void DecoyHaze();
 
 /**
- * Monster m is drawn stopped: one the Sun Sword's flash has just blinded is snapped to its
- * species' guard pose and held there, cowering.
+ * Monster m is drawn stopped: one the Sun Sword's flash has blinded plays its species' guard loop
+ * while it lasts, then lowers the guard (its return clip) before it moves again. True when it
+ * sets the monster's motion itself, so the stop doesn't freeze it.
  */
-void CowerMotion(int m, CCharacter &chara);
+bool CowerMotion(int m, CCharacter &chara);
 
 /**
  * A new floor begins: clears what each effect remembers of the last.

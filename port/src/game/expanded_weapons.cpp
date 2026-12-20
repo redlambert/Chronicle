@@ -942,9 +942,12 @@ void SolarStep(int held) {
  * The flash, as a primed swing lands: a hit on every enemy in reach, each stopped for the
  * blindness.
  */
-// Dark Cloud Expanded: an enemy the flash blinds cowers in its guard while it lasts. Each
-// species' guard loop by its model, from Expanded's table (GameData/EnemyGuardMotions.cs); one
-// with no guard keeps the pose it was caught in.
+// Dark Cloud Expanded: an enemy the flash blinds cowers in its guard while it lasts: its guard loop
+// plays the whole time, and as the blindness ends it lowers the guard (the return clip, once)
+// before it moves again, as Expanded's SolarScript.cs runs it. Each species' guard loop by its
+// model, from Expanded's table (GameData/EnemyGuardMotions.cs); the return clip is the next one
+// (loop + 1) except for the three models with none. One with no guard keeps the pose it was
+// caught in.
 struct GuardLoop {
     const char *model;
     int         motion;
@@ -973,6 +976,12 @@ constexpr GuardLoop kGuardLoops[] = {
 
 std::array<bool, 16> g_cower{};
 
+enum class CowerStep { None, Enter, Hold, Lower };
+std::array<CowerStep, 16> g_cower_step{};
+
+// The guard models with no return clip (Expanded's table: Return -1).
+constexpr const char *kNoGuardReturn[] = {"e31a", "e69a", "e86a"};
+
 int GuardLoopMotion(const MONSTOR &monster) {
     constexpr int kModels = static_cast<int>(sizeof(NowMonstorUnit->model) / sizeof(NowMonstorUnit->model[0]));
 
@@ -989,6 +998,24 @@ int GuardLoopMotion(const MONSTOR &monster) {
     }
 
     return -1;
+}
+
+int GuardReturnMotion(const MONSTOR &monster) {
+    const int loop = GuardLoopMotion(monster);
+
+    if (loop < 0) {
+        return -1;
+    }
+
+    const char *name = NowMonstorUnit->model[monster.base_model].model_name[0];
+
+    for (const char *model : kNoGuardReturn) {
+        if (std::strncmp(name, model, std::strlen(model)) == 0) {
+            return -1;
+        }
+    }
+
+    return loop + 1;
 }
 
 void SolarBlind() {
@@ -2849,6 +2876,24 @@ void PockleReset() {
  * The floor's kind slot holding this pockle, loading it into a free one the first time it comes
  * on the floor. -1 when there is no room.
  */
+/**
+ * A pockle kind already loaded on the floor (the floor's own pockles, or one summoned before), for
+ * when there's no room to load the one picked. -1 when the floor has none.
+ */
+int LoadedPockleSlot() {
+    CMonstorUnit &unit = *NowMonstorUnit;
+
+    for (const int kind : kPockleKinds) {
+        for (int slot = 0; slot < unit.model_count && slot < 9; slot++) {
+            if (unit.model[slot].name_no == MonstorTable[kind].name_no && unit.script_data[slot] != nullptr) {
+                return slot;
+            }
+        }
+    }
+
+    return -1;
+}
+
 int PockleKindSlot(int kind) {
     CMonstorUnit        &unit = *NowMonstorUnit;
     MONSTOR_MODEL       &description = MonstorTable[kind];
@@ -2859,14 +2904,26 @@ int PockleKindSlot(int kind) {
         }
     }
 
-    if (unit.model_count >= 9) {
-        std::printf("[Expanded] Pocklekul: no free monster kind slot on this floor\n");
-        return -1;
-    }
+    // No room to load the one picked: a pockle already on the floor comes instead.
+    const bool no_kind_slot = unit.model_count >= 9;
+    const bool no_buffer = MonstorModelBuffer.limit > 0 && MonstorModelBuffer.limit - MonstorModelBuffer.used < kPockleModelRoom;
 
-    if (MonstorModelBuffer.limit > 0 && MonstorModelBuffer.limit - MonstorModelBuffer.used < kPockleModelRoom) {
-        std::printf("[Expanded] Pocklekul: the floor's model buffer is full (%d of %d)\n", MonstorModelBuffer.used,
-                    MonstorModelBuffer.limit);
+    if (no_kind_slot || no_buffer) {
+        const int loaded = LoadedPockleSlot();
+
+        if (loaded >= 0) {
+            std::printf("[Expanded] Pocklekul: %s; the pockle already on this floor (slot %d) comes instead\n",
+                        no_kind_slot ? "no free monster kind slot" : "the model buffer is full", loaded);
+            return loaded;
+        }
+
+        if (no_kind_slot) {
+            std::printf("[Expanded] Pocklekul: no free monster kind slot on this floor (all 9 kinds used, none a pockle)\n");
+        } else {
+            std::printf("[Expanded] Pocklekul: the floor's model buffer is full (%d of %d), and no pockle on the floor\n",
+                        MonstorModelBuffer.used, MonstorModelBuffer.limit);
+        }
+
         return -1;
     }
 
@@ -2891,6 +2948,22 @@ int PockleKindSlot(int kind) {
     std::printf("[Expanded] Pocklekul: kind %d loaded into slot %d (model buffer %d of %d)\n", kind, slot,
                 MonstorModelBuffer.used, MonstorModelBuffer.limit);
     return slot;
+}
+
+bool PockleSlotKept(const CMonstorUnit &unit) {
+    // While the Pocklekul is in hand and none stands, the floor's own spawns leave the last of the
+    // 16 monster slots free, so the summon always has one.
+    if (PockleSummoner() < 0 || PockleUp()) {
+        return false;
+    }
+
+    int free_slots = 0;
+
+    for (const MONSTOR &monster : unit.monster) {
+        free_slots += monster.state == -1 ? 1 : 0;
+    }
+
+    return free_slots <= 1;
 }
 
 void PockleSummon(int summoner) {
@@ -7484,11 +7557,23 @@ void CloudWind(const float *pos, float share) {
         NowColData->SetKickBack(centre, kCloudWindKick, kCloudWindDecay, 2);
     }
 
-    // The wind's look: the summon smoke grown with the charge, and the Wind Gem's sound.
-    constexpr float kWindSmokeLeast = 1.0f;
-    constexpr float kWindSmokeMost = 2.5f;
+    // The wind's look: the game's own thrown Wind Gem burst where it struck, with the gem's sound
+    // (Expanded's GemBurst.cs fires the same resident gem effect). It's the look alone: its life of
+    // 1 step runs out before its first hit test, so the hits above stay the burst's only damage.
+    constexpr int kWindGem = ITEM_WIND_GEM - ITEM_FIRE_GEM;
+    float         burst_at[4] = {pos[0], pos[1], pos[2], 1.0f};
+    float         up[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    CSHOT_EFFECT &burst = MasekiEffect[kWindGem];
 
-    fx::Play(fx::Prop::Smoke, 0, centre, kWindSmokeLeast + (kWindSmokeMost - kWindSmokeLeast) * share, RandomYaw());
+    burst.Set(burst_at, up, -1, -1, 0, nullptr, -1);
+
+    if (burst.current_slot >= 0) {
+        burst.SetDmg(0);
+        burst.SetLifeTime(1);
+    } else {
+        std::printf("[HeavensCloud] the Wind Gem burst had no free slot; the burst lands unseen\n");
+    }
+
     SndSePlay(SE_WIND_GEM, -1, 0);
 }
 
@@ -7685,6 +7770,10 @@ void OnPelletSpawned(int slot) {
             g_pellets[slot].kick_back = kSphereKickBack;
         }
     }
+}
+
+bool KeepPockleSlot(const CMonstorUnit &unit) {
+    return PockleSlotKept(unit);
 }
 
 bool PelletHidden(int slot) {
@@ -8573,6 +8662,7 @@ void OnFloorStart() {
     g_solar = Solar::Idle;
     g_solar_blind = 0;
     g_cower = {};
+    g_cower_step = {};
     g_blast_crush = {};
     g_zeus_chain = false;
     g_zeus_charged = false;
@@ -8643,18 +8733,62 @@ void DecoyHaze() {
     std::memcpy(fire.pos, saved, sizeof(saved));
 }
 
-void CowerMotion(int m, CCharacter &chara) {
-    if (m < 0 || m >= 16 || !g_cower[static_cast<std::size_t>(m)] || NowMonstorUnit == nullptr) {
-        return;
+bool CowerMotion(int m, CCharacter &chara) {
+    if (m < 0 || m >= 16 || NowMonstorUnit == nullptr) {
+        return false;
     }
 
-    g_cower[static_cast<std::size_t>(m)] = false;
-    const int motion = GuardLoopMotion(NowMonstorUnit->monster[m]);
+    const auto i = static_cast<std::size_t>(m);
+    MONSTOR   &monster = NowMonstorUnit->monster[m];
 
-    // Snapped to the guard's first key and held there while the blindness lasts.
-    if (motion >= 0) {
-        chara.SetMotion(motion, 1 | 4);
+    // A new blinding starts it over.
+    if (g_cower[i]) {
+        g_cower[i] = false;
+        g_cower_step[i] = GuardLoopMotion(monster) >= 0 ? CowerStep::Enter : CowerStep::None;
     }
+
+    switch (g_cower_step[i]) {
+        case CowerStep::None:
+            return false;
+
+        case CowerStep::Enter:
+            // Into the guard loop from its first key, then looping while the blindness lasts.
+            chara.SetMotion(GuardLoopMotion(monster), 4);
+            g_cower_step[i] = CowerStep::Hold;
+            return true;
+
+        case CowerStep::Hold: {
+            chara.SetMotion(GuardLoopMotion(monster), 0);
+
+            // The blindness about to end: it lowers its guard first, held still until it has.
+            if (monster.stop_timer <= 2) {
+                const int lower = GuardReturnMotion(monster);
+
+                if (lower < 0) {
+                    g_cower_step[i] = CowerStep::None;
+                    return true;
+                }
+
+                chara.SetMotion(lower, 2 | 4);
+                monster.stop_timer = std::max(monster.stop_timer, 2);
+                g_cower_step[i] = CowerStep::Lower;
+            }
+
+            return true;
+        }
+
+        case CowerStep::Lower:
+            if (chara.motion_state == 3) {
+                g_cower_step[i] = CowerStep::None; // lowered: it moves again on its next step
+                return true;
+            }
+
+            chara.SetMotion(chara.motion_no, 2);
+            monster.stop_timer = std::max(monster.stop_timer, 2);
+            return true;
+    }
+
+    return false;
 }
 
 void ColumnDraw() {
